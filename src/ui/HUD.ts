@@ -391,6 +391,8 @@ export class HUD {
     // Commit dark starting transform before triggering transitions
     void overlay.offsetWidth;
 
+    const joshImg = curtain.querySelector('.splash-josh-crest') as HTMLImageElement | null;
+
     // Use clamped rAF delta time (max 50ms/frame) so WebGL shader compile pauses NEVER skip the intro!
     let elapsedMs = 0;
     let lastTs = 0;
@@ -401,13 +403,17 @@ export class HUD {
     const tick = (now: number): void => {
       if (!this.introActive || !myOverlay.isConnected) return;
       if (warmupFrames > 0) {
-        // Wait for portrait PNG to decode (or let 2 painted frames clear first) before kicking off emergence
-        if (portrait.complete && portrait.naturalWidth > 0) {
+        const joshReady = !joshImg || (joshImg.complete && joshImg.naturalWidth > 0);
+        const portraitReady = portrait.complete && portrait.naturalWidth > 0;
+        // Wait for both emblem PNGs to decode (or 900ms safety fallback) before kicking off Act 1
+        if (joshReady && portraitReady) {
           warmupFrames--;
+          if (warmupFrames === 0) lastTs = now;
         } else if (lastTs === 0) {
           lastTs = now;
         } else if (now - lastTs > 900) {
           warmupFrames = 0;
+          lastTs = now;
         }
         const rafId = window.requestAnimationFrame(tick);
         this.introTimers = [rafId];
@@ -418,34 +424,49 @@ export class HUD {
       elapsedMs += Math.min(50, Math.max(0, now - lastTs));
       lastTs = now;
 
-      // 1. Emerge out of darkness into hero center stage (+60ms)
+      // Act 1 — Stage 1: Skipper Josh emblem emerges out of darkness (+60ms)
       if (stage < 1 && elapsedMs >= 60) {
         stage = 1;
+        curtain.classList.add('josh-in');
+      }
+      // Act 1 — Stage 2: Gold shimmer sweep across "SKIPPER JOSH" (+950ms)
+      if (stage < 2 && elapsedMs >= 950) {
+        stage = 2;
+        curtain.classList.add('josh-gleam');
+      }
+      // Act 1 — Stage 3: Fade Skipper Josh presenter card back into darkness (+2050ms)
+      if (stage < 3 && elapsedMs >= 2050) {
+        stage = 3;
+        curtain.classList.add('josh-out');
+      }
+      // Act 2 — Stage 4: Captain Angus & ANGUS ANGLING emerge into hero center stage (+2650ms)
+      if (stage < 4 && elapsedMs >= 2650) {
+        stage = 4;
         overlay.classList.remove('intro-stage-dark');
         overlay.classList.add('intro-stage-emerge');
         curtain.classList.add('emerge');
       }
-      // 2. Hero golden gleam sweep & crest pulse (+1150ms)
-      if (stage < 2 && elapsedMs >= 1150) {
-        stage = 2;
+      // Act 2 — Stage 5: Hero golden gleam sweep & crest pulse (+3750ms)
+      if (stage < 5 && elapsedMs >= 3750) {
+        stage = 5;
         overlay.classList.add('intro-stage-gleam');
         curtain.classList.add('gleam');
       }
-      // 3. FLIP-glide back into exact resting layout & dissolve darkness (+2350ms)
-      if (stage < 3 && elapsedMs >= 2350) {
-        stage = 3;
+      // Act 2 — Stage 6: FLIP-glide back into exact resting layout & dissolve darkness (+4900ms)
+      if (stage < 6 && elapsedMs >= 4900) {
+        stage = 6;
         overlay.classList.remove('intro-stage-emerge', 'intro-stage-gleam');
         overlay.classList.add('intro-stage-settle');
         curtain.classList.add('settling');
       }
-      // 4. Cascade rope rule, subtitle, corners, and LAUNCH BOAT button (+3050ms)
-      if (stage < 4 && elapsedMs >= 3050) {
-        stage = 4;
+      // Act 2 — Stage 7: Cascade rope rule, subtitle, corners, and LAUNCH BOAT button (+5600ms)
+      if (stage < 7 && elapsedMs >= 5600) {
+        stage = 7;
         overlay.classList.add('intro-stage-cascade');
         corners?.classList.remove('intro-corners-hidden');
       }
-      // 5. Finalize: strip intro classes & remove curtain so DOM matches resting main screen exactly (+4150ms)
-      if (elapsedMs >= 4150) {
+      // Act 2 — Stage 8: Finalize & remove curtain so DOM matches resting main screen exactly (+6650ms)
+      if (elapsedMs >= 6650) {
         this.finishTitleSplashIntro(false);
         return;
       }
@@ -520,6 +541,16 @@ export class HUD {
                  <div class="splash-aura"></div>
                  <div class="splash-rays"></div>
                  <div class="splash-ring"></div>
+                 <div id="splash-presenter" class="splash-presenter">
+                   <div class="splash-josh-aura"></div>
+                   <div class="splash-josh-ring"></div>
+                   <img src="./textures/skipper_josh_caricature.png" alt="Skipper Josh emblem" class="splash-josh-crest" />
+                   <div class="splash-presenter-lockup">
+                     <div class="splash-presenter-name">SKIPPER JOSH</div>
+                     <div class="splash-presenter-rule"></div>
+                     <div class="splash-presenter-sub">PRESENTS</div>
+                   </div>
+                 </div>
                </div>`
             : ''
         }

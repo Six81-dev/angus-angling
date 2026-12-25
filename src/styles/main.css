@@ -414,6 +414,173 @@ body,
   100% { transform: translate(-50%, -50%) scale(2.85); opacity: 0; }
 }
 
+/* ── Act 1: Skipper Josh Presents Opening Logo Card ── */
+.splash-presenter {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  pointer-events: none;
+  transition: opacity 0.55s ease-in, transform 0.55s cubic-bezier(0.4, 0, 1, 1);
+}
+
+.splash-curtain.josh-out .splash-presenter {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+.splash-josh-aura {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(640px, 130vw);
+  height: min(640px, 130vw);
+  transform: translate(-50%, -50%) scale(0.3);
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle,
+    rgba(236, 196, 110, 0.36) 0%,
+    rgba(200, 148, 58, 0.18) 28%,
+    rgba(26, 68, 82, 0.14) 52%,
+    transparent 72%
+  );
+  transition: transform 0.95s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.8s ease-out;
+}
+
+.splash-curtain.josh-in .splash-josh-aura {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.splash-curtain.josh-out .splash-josh-aura {
+  opacity: 0;
+  transition: opacity 0.5s ease-in;
+}
+
+.splash-josh-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  border: 2px solid rgba(236, 196, 110, 0.72);
+  box-shadow: 0 0 24px rgba(236, 196, 110, 0.42), inset 0 0 18px rgba(236, 196, 110, 0.24);
+  transform: translate(-50%, -50%) scale(0.32);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.splash-curtain.josh-in .splash-josh-ring {
+  animation: splashRingPulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.splash-josh-crest {
+  position: relative;
+  z-index: 2;
+  width: min(210px, 50vw, 36vh);
+  height: min(210px, 50vw, 36vh);
+  object-fit: contain;
+  opacity: 0;
+  transform: scale(0.55) rotate(-8deg);
+  filter: brightness(0.2) blur(6px);
+  will-change: transform, opacity, filter;
+}
+
+.splash-curtain.josh-in .splash-josh-crest {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+  filter:
+    brightness(1.06)
+    drop-shadow(0 0 30px rgba(236, 196, 110, 0.58))
+    drop-shadow(0 16px 34px rgba(0, 0, 0, 0.85));
+  transition:
+    transform 0.85s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.7s ease-out,
+    filter 0.85s ease-out;
+}
+
+.splash-presenter-lockup {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(18px) scale(0.92);
+  will-change: transform, opacity;
+}
+
+.splash-curtain.josh-in .splash-presenter-lockup {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    transform 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.16s,
+    opacity 0.7s ease-out 0.16s;
+}
+
+.splash-presenter-name {
+  font-family: var(--font-display);
+  font-size: clamp(24px, 6.2vw, 44px);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: var(--parchment);
+  text-align: center;
+  line-height: 1.08;
+  text-shadow: 0 3px 0 var(--ink), 0 10px 26px rgba(0, 0, 0, 0.85);
+}
+
+.splash-curtain.josh-gleam .splash-presenter-name {
+  background: linear-gradient(
+    110deg,
+    #f5ebd4 0%,
+    #f5ebd4 34%,
+    #fff7d6 47%,
+    #ecc46e 52%,
+    #f5ebd4 65%,
+    #f5ebd4 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 3px 0 var(--ink)) drop-shadow(0 10px 26px rgba(0, 0, 0, 0.85));
+  text-shadow: none;
+  animation: splashTitleGleam 0.95s ease-in-out forwards;
+}
+
+.splash-presenter-rule {
+  width: min(210px, 54vw);
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--brass-bright), transparent);
+  transform: scaleX(0);
+  transform-origin: center center;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.25s;
+}
+
+.splash-curtain.josh-in .splash-presenter-rule {
+  transform: scaleX(1);
+}
+
+.splash-presenter-sub {
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 2.8vw, 14px);
+  font-weight: 600;
+  letter-spacing: 0.42em;
+  padding-left: 0.42em;
+  color: var(--brass-bright);
+  text-transform: uppercase;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
 .gui-frame-corners.intro-corners-hidden .gui-corner {
   opacity: 0;
   transform: scale(0.85);
@@ -1905,3 +2072,24 @@ body,
     height: 36px;
   }
 }
+
+@media (max-height: 480px) {
+  .splash-presenter {
+    gap: 8px;
+    padding: 16px;
+  }
+  .splash-josh-crest {
+    width: min(144px, 34vh);
+    height: min(144px, 34vh);
+  }
+  .splash-presenter-lockup {
+    gap: 5px;
+  }
+  .splash-presenter-name {
+    font-size: clamp(20px, 4.4vw, 32px);
+  }
+  .splash-presenter-sub {
+    font-size: 11px;
+  }
+}
+
