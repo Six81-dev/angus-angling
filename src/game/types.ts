@@ -193,6 +193,10 @@ export interface HUDState {
   hookedSpeciesName: string | null;
   hookedEstimatedLb: number;
   lineWarning: 'none' | 'slack' | 'high' | 'critical';
+  rodStickX: number; // -1..+1
+  rodStickY: number; // -1..+1 (+1 = lift high, -1 = bow tip)
+  fishRunDir: -1 | 0 | 1;
+  rodAngleQuality: 'neutral' | 'counter' | 'lift' | 'bow';
   // Catch & collection
   currentCatch: CatchRecord | null;
   newTripleCrownComplete: boolean;

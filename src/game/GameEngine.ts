@@ -65,6 +65,10 @@ export class GameEngine {
   private mouseNdc = new THREE.Vector2(0, 0);
   private aimWorld = new THREE.Vector3(0, 0, 22);
   private pointerDownLeft = false;
+  private reelButtonHeld = false;
+  private rodStickX = 0;
+  private rodStickY = 0;
+  private rodStickActive = false;
   private keys = new Set<string>();
 
   // Casting & lure physics
@@ -86,6 +90,7 @@ export class GameEngine {
   private tension = 0.3;
   private dragSetting = 0.62;
   private lineWarning: HUDState['lineWarning'] = 'none';
+  private rodAngleQuality: HUDState['rodAngleQuality'] = 'neutral';
 
   // Follow telemetry
   private followingCount = 0;
@@ -288,6 +293,40 @@ export class GameEngine {
     this.env.applyWeather(weather);
     this.persistSave();
     this.emitHud();
+  }
+
+  public cycleWeather(): void {
+    const order: WeatherPreset[] = ['dawn', 'noon', 'sunset', 'mist'];
+    const next = order[(order.indexOf(this.weather) + 1) % order.length];
+    this.setWeather(next);
+  }
+
+  public setReelButtonHeld(held: boolean): void {
+    this.sound.unlock();
+    this.reelButtonHeld = held;
+    if (this.phase === 'title' || this.phase === 'landed') return;
+    if (held) {
+      if (this.phase === 'ready') {
+        this.beginCastCharge();
+      } else if (this.phase === 'strike') {
+        this.setHook();
+      } else if (this.phase === 'retrieving' && !this.manualSurfacePeek) {
+        this.cameraMode = 'underwater';
+      }
+    } else if (this.phase === 'charging') {
+      this.releaseCast();
+    }
+  }
+
+  public setRodStick(x: number, y: number, active: boolean): void {
+    const mag = Math.hypot(x, y);
+    if (mag > 1) {
+      x /= mag;
+      y /= mag;
+    }
+    this.rodStickX = THREE.MathUtils.clamp(x, -1, 1);
+    this.rodStickY = THREE.MathUtils.clamp(y, -1, 1);
+    this.rodStickActive = active;
   }
 
   public setLure(lureId: LureId): void {
@@ -639,23 +678,37 @@ export class GameEngine {
     // Update boat buoyancy first
     this.boat.update(dt, this.elapsedTime);
 
-    // Update aim reticle raycast onto river surface
+    // Update aim reticle raycast onto river surface (or thumb stick aiming when active)
     if (this.phase === 'ready' || this.phase === 'charging') {
-      this.raycaster.setFromCamera(this.mouseNdc, this.cameraCtrl.camera);
-      const hit = new THREE.Vector3();
-      if (this.raycaster.ray.intersectPlane(this.waterPlane, hit)) {
-        const clampedZ = THREE.MathUtils.clamp(hit.z, 9, 42);
-        const clampedX = THREE.MathUtils.clamp(hit.x, -22, 22);
+      if (this.rodStickActive) {
+        const clampedX = THREE.MathUtils.clamp(this.rodStickX * 18, -22, 22);
+        const clampedZ = THREE.MathUtils.clamp(24 + this.rodStickY * 14, 10, 40);
         this.aimWorld.set(clampedX, 0.06, clampedZ);
         this.aimReticle.position.copy(this.aimWorld);
         const pulse = 1 + Math.sin(this.elapsedTime * 4) * 0.08;
         this.aimReticle.scale.setScalar(pulse);
+      } else {
+        this.raycaster.setFromCamera(this.mouseNdc, this.cameraCtrl.camera);
+        const hit = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.waterPlane, hit)) {
+          const clampedZ = THREE.MathUtils.clamp(hit.z, 9, 42);
+          const clampedX = THREE.MathUtils.clamp(hit.x, -22, 22);
+          this.aimWorld.set(clampedX, 0.06, clampedZ);
+          this.aimReticle.position.copy(this.aimWorld);
+          const pulse = 1 + Math.sin(this.elapsedTime * 4) * 0.08;
+          this.aimReticle.scale.setScalar(pulse);
+        }
       }
     }
 
     const isReeling =
-      (this.pointerDownLeft || this.keys.has('KeyW')) &&
+      (this.pointerDownLeft || this.reelButtonHeld || this.keys.has('KeyW')) &&
       (this.phase === 'retrieving' || this.phase === 'fighting');
+
+    const activeSidePull = this.rodStickActive
+      ? this.rodStickX
+      : this.mouseNdc.x;
+    const activeRodLift = this.rodStickActive ? this.rodStickY : 0;
 
     // Step phase simulation
     if (this.phase === 'charging') {
@@ -678,6 +731,7 @@ export class GameEngine {
         this.underwaterDelayTimer = 0.36;
       }
     } else if (this.phase === 'retrieving' || this.phase === 'strike') {
+      this.rodAngleQuality = 'neutral';
       // Smoothly transition into the signature UNDERWATER lure-action camera ~0.36s after splashdown
       if (this.underwaterDelayTimer > 0) {
         this.underwaterDelayTimer -= dt;
@@ -756,8 +810,28 @@ export class GameEngine {
       const fish = this.hookedFish;
       const spec = SPECIES[fish.speciesId];
       const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
-      const fishPull = spec.fightPower * (0.32 + staminaPct * 0.72) * (fish.breaching ? 0.45 : 1.0);
-      const rodCounter = (isReeling ? 0.48 + this.dragSetting * 0.35 : -0.35) + Math.abs(this.mouseNdc.x) * 0.1;
+
+      // Right thumb-stick fighting bonuses: counter-pull opposite run, lift/pump, bow on breach
+      const isCounterAngle = this.rodStickActive && activeSidePull * fish.runDir < -0.25;
+      const isLifting = this.rodStickActive && activeRodLift > 0.35;
+      const isBowingBreach = this.rodStickActive && fish.breaching && activeRodLift < -0.2;
+
+      if (isBowingBreach) this.rodAngleQuality = 'bow';
+      else if (isCounterAngle) this.rodAngleQuality = 'counter';
+      else if (isLifting) this.rodAngleQuality = 'lift';
+      else this.rodAngleQuality = 'neutral';
+
+      const breachTensionMult = fish.breaching ? (isBowingBreach ? 0.28 : 0.62) : 1.0;
+      const counterTensionMult = isCounterAngle ? 0.78 : 1.0;
+      const fishPull =
+        spec.fightPower *
+        (0.32 + staminaPct * 0.72) *
+        breachTensionMult *
+        counterTensionMult;
+      const rodCounter =
+        (isReeling ? 0.48 + this.dragSetting * 0.35 : -0.35) +
+        Math.abs(activeSidePull) * 0.08 +
+        Math.max(0, activeRodLift) * 0.1;
 
       this.tension = THREE.MathUtils.clamp(
         this.tension + (fishPull * 0.46 + rodCounter * 0.54 - 0.52) * dt * 1.45,
@@ -765,11 +839,12 @@ export class GameEngine {
         1.0
       );
 
-      // Drain stamina when holding sweet-spot tension (30%–84%)
+      // Drain stamina when holding sweet-spot tension (30%–84%), faster with counter-angle/pump!
+      const staminaBonus = (isCounterAngle ? 1.6 : 1.0) * (isLifting ? 1.25 : 1.0);
       if (this.tension > 0.28 && this.tension < 0.88) {
-        fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * dt);
+        fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * staminaBonus * dt);
       } else if (this.tension >= 0.88) {
-        fish.stamina = Math.max(0, fish.stamina - 18 * dt);
+        fish.stamina = Math.max(0, fish.stamina - 18 * staminaBonus * dt);
         this.sound.playDragScream(this.tension);
       }
 
@@ -793,12 +868,14 @@ export class GameEngine {
 
       const distToBow = Math.hypot(fish.position.x, fish.position.z - 2.5);
       if (this.tension >= 0.995) {
-        this.breakOrLoseFish('Line snapped! Ease up on reel or lower drag (Q / Scroll).');
+        this.breakOrLoseFish('Line snapped! Ease off reel or bow the rod.');
       } else if (distToBow < 3.6 && fish.stamina <= fish.maxStamina * 0.36) {
         this.finishCatch(fish);
       } else if (distToBow < 3.1) {
         this.finishCatch(fish);
       }
+    } else {
+      this.rodAngleQuality = 'neutral';
     }
 
     // Update all 3D fish AI & animations
@@ -811,7 +888,8 @@ export class GameEngine {
       twitchImpulse: this.twitchImpulse,
       hookedFish: this.hookedFish,
       tension: this.tension,
-      rodSidePull: this.mouseNdc.x,
+      rodSidePull: activeSidePull,
+      rodLift: activeRodLift,
       isReeling,
       callbacks: {
         onStrike: (fish) => {
@@ -820,7 +898,7 @@ export class GameEngine {
           this.phase = 'strike';
           this.env.spawnBubbles(fish.position, 18, 0.5);
           this.sound.playStrike();
-          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name} crushed it — CLICK!`, 1.4);
+          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name}!`, 1.4);
           this.emitHud();
         },
         onBreach: (fish) => {
@@ -846,10 +924,11 @@ export class GameEngine {
             ? (isReeling ? 0.22 + this.retrieveSpeed * 0.16 : 0.08) + this.twitchImpulse * 0.25
             : 0;
     this.boat.setRodState({
-      aimYaw: this.mouseNdc.x * 0.55,
+      aimYaw: this.rodStickActive ? this.rodStickX * 0.45 : this.mouseNdc.x * 0.55,
       charge: this.phase === 'charging' ? this.castPower : 0,
       bend: rodBend,
-      sidePull: this.mouseNdc.x * (this.phase === 'fighting' ? 1.0 : 0.3),
+      sidePull: activeSidePull * (this.phase === 'fighting' ? 1.0 : 0.35),
+      rodLift: this.phase === 'fighting' ? activeRodLift : activeRodLift * 0.3,
       isReeling,
       dt,
     });
@@ -874,14 +953,16 @@ export class GameEngine {
     });
 
     // Update camera & check surface crossing for seamless water dive effect
+    const camAimX = this.rodStickActive ? this.rodStickX : this.mouseNdc.x;
+    const camAimY = this.rodStickActive ? -this.rodStickY : this.mouseNdc.y;
     const camResult = this.cameraCtrl.update({
       dt,
       time: this.elapsedTime,
       mode: this.cameraMode,
       spotId: this.spotId,
       boatY: this.boat.hullGroup.position.y,
-      aimX: this.mouseNdc.x,
-      aimY: this.mouseNdc.y,
+      aimX: camAimX,
+      aimY: camAimY,
       lurePos: this.lurePos,
       fishPos: this.hookedFish ? this.hookedFish.position : null,
       fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
@@ -995,6 +1076,10 @@ export class GameEngine {
       hookedSpeciesName: this.hookedFish ? SPECIES[this.hookedFish.speciesId].name : null,
       hookedEstimatedLb: this.hookedFish ? this.hookedFish.weightLb : 0,
       lineWarning: this.lineWarning,
+      rodStickX: this.rodStickX,
+      rodStickY: this.rodStickY,
+      fishRunDir: this.hookedFish ? (this.hookedFish.runDir > 0 ? 1 : -1) : 0,
+      rodAngleQuality: this.rodAngleQuality,
       currentCatch: this.currentCatch,
       newTripleCrownComplete: this.newTripleCrownComplete,
       catchLog: this.catchLog,

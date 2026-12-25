@@ -75,6 +75,7 @@ export class LoweBoat {
   private rodBend = 0;
   private rodCharge = 0;
   private rodSidePull = 0;
+  private rodLift = 0;
 
   private readonly mats: BoatMaterials;
   private readonly stations: HullStation[];
@@ -2532,6 +2533,7 @@ export class LoweBoat {
     charge: number;
     bend: number;
     sidePull: number;
+    rodLift?: number;
     isReeling: boolean;
     dt: number;
   }): void {
@@ -2540,19 +2542,24 @@ export class LoweBoat {
     this.rodSidePull = THREE.MathUtils.lerp(
       this.rodSidePull,
       params.sidePull,
-      Math.min(1, params.dt * 8)
+      Math.min(1, params.dt * 10)
+    );
+    this.rodLift = THREE.MathUtils.lerp(
+      this.rodLift,
+      params.rodLift ?? 0,
+      Math.min(1, params.dt * 10)
     );
 
-    // Rod aims smoothly toward cast direction & pulls back while charging cast
-    this.rodPivot.rotation.y = params.aimYaw * 0.72 + this.rodSidePull * 0.35;
-    this.rodPivot.rotation.x = -0.34 - this.rodCharge * 0.65 - this.rodBend * 0.16;
+    // Rod aims smoothly toward cast direction, swings laterally with right thumb stick, and pumps up/down
+    this.rodPivot.rotation.y = params.aimYaw * 0.65 + this.rodSidePull * 0.58;
+    this.rodPivot.rotation.x = -0.34 - this.rodCharge * 0.65 - this.rodBend * 0.16 - this.rodLift * 0.34;
 
     // Update flexing 18-segment graphite spline & Fuji guide transforms in-place
     for (let i = 0; i <= this.rodSegments; i++) {
       const t = i / this.rodSegments;
-      const flex = t * t * (0.95 * this.rodBend + 0.12 * this.rodCharge);
+      const flex = t * t * (0.95 * this.rodBend + 0.12 * this.rodCharge + Math.max(0, this.rodLift) * 0.14);
       const droopY = -flex * 0.78;
-      const swayX = flex * this.rodSidePull * 0.36;
+      const swayX = flex * this.rodSidePull * 0.48;
       this.rodPoints[i].set(swayX, droopY, t * this.rodLen - flex * 0.18);
     }
 

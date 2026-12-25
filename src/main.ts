@@ -15,10 +15,15 @@ const hud = new HUD(hudRoot, {
   onLaunch: () => engine.launchBoat(),
   onSelectSpot: (id) => engine.setSpot(id),
   onSelectWeather: (w) => engine.setWeather(w),
+  onCycleWeather: () => engine.cycleWeather(),
   onSelectLure: (id) => engine.setLure(id),
   onToggleCamera: () => engine.toggleCameraView(),
   onToggleMute: () => engine.toggleMute(),
   onResolveCatch: (keep) => engine.resolveCatch(keep),
+  onReelHold: (held) => engine.setReelButtonHeld(held),
+  onTwitch: () => engine.triggerTwitch(),
+  onRodStick: (x, y, active) => engine.setRodStick(x, y, active),
+  onSpeedDelta: (delta) => engine.setRetrieveSpeedDelta(delta),
 });
 
 engine = new GameEngine(

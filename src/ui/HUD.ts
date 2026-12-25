@@ -7,13 +7,37 @@ export interface HUDCallbacks {
   onLaunch: () => void;
   onSelectSpot: (id: SpotId) => void;
   onSelectWeather: (w: WeatherPreset) => void;
+  onCycleWeather: () => void;
   onSelectLure: (id: LureId) => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
   onResolveCatch: (keep: boolean) => void;
+  onReelHold: (held: boolean) => void;
+  onTwitch: () => void;
+  onRodStick: (x: number, y: number, active: boolean) => void;
+  onSpeedDelta: (delta: number) => void;
 }
 
 type DrawerMode = 'none' | 'tackle' | 'spots' | 'livewell' | 'controls';
+
+const REEL_CIRCUMFERENCE = 2 * Math.PI * 49; // r=49 in 112x112 viewBox
+
+const CORNER_SVG = `
+  <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M5 56V18C5 10.8 10.8 5 18 5H56" stroke="#0a1113" stroke-width="8" stroke-linecap="round"/>
+    <path d="M5 56V18C5 10.8 10.8 5 18 5H56" stroke="#b9935b" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="6 4"/>
+    <path d="M12 46V20C12 15.6 15.6 12 20 12H46" stroke="#c8943a" stroke-width="1.6" stroke-linecap="round" opacity="0.8"/>
+    <circle cx="14" cy="14" r="5" fill="#c8943a" stroke="#0a1113" stroke-width="2"/>
+    <circle cx="14" cy="14" r="2" fill="#f5ebd4"/>
+  </svg>
+`;
+
+const WEATHER_ICON: Record<WeatherPreset, string> = {
+  dawn: '◐',
+  noon: '☀',
+  sunset: '◑',
+  mist: '≈',
+};
 
 export class HUD {
   private readonly root: HTMLElement;
@@ -22,9 +46,20 @@ export class HUD {
   private readonly callbacks: HUDCallbacks;
 
   private drawer: DrawerMode = 'none';
+  private sonarCollapsed = false;
   private lastState: HUDState | null = null;
   private sonarCanvas: HTMLCanvasElement | null = null;
   private lastKeySig = '';
+
+  // Persistent control interaction state (never disrupted by 20Hz ticks)
+  private reelPointerId: number | null = null;
+  private reelHeld = false;
+  private reelSpinAngle = 0;
+  private lastSpinTs = performance.now();
+
+  private stickPointerId: number | null = null;
+  private stickX = 0;
+  private stickY = 0;
 
   constructor(root: HTMLElement, callbacks: HUDCallbacks) {
     this.root = root;
@@ -33,6 +68,10 @@ export class HUD {
     this.callbacks = callbacks;
 
     this.root.addEventListener('click', this.handleDelegatedClick);
+    this.root.addEventListener('pointerdown', this.handlePointerDown);
+    this.root.addEventListener('pointermove', this.handlePointerMove);
+    this.root.addEventListener('pointerup', this.handlePointerUpOrCancel);
+    this.root.addEventListener('pointercancel', this.handlePointerUpOrCancel);
     window.addEventListener('keydown', this.handleHotkey);
   }
 
@@ -42,6 +81,10 @@ export class HUD {
 
     if (target.closest('#btn-launch-boat')) {
       this.callbacks.onLaunch();
+      return;
+    }
+    if (target.closest('#btn-weather-cycle')) {
+      this.callbacks.onCycleWeather();
       return;
     }
     const weatherBtn = target.closest('[data-weather]') as HTMLElement | null;
@@ -62,7 +105,7 @@ export class HUD {
       if (this.lastState) this.render(this.lastState, true);
       return;
     }
-    if (target.closest('#btn-tackle')) {
+    if (target.closest('#btn-tackle') || target.closest('#btn-tackle-chip')) {
       this.drawer = this.drawer === 'tackle' ? 'none' : 'tackle';
       if (this.lastState) this.render(this.lastState, true);
       return;
@@ -75,6 +118,26 @@ export class HUD {
     if (target.closest('#btn-livewell') || target.closest('#btn-captain-log')) {
       this.drawer = this.drawer === 'livewell' ? 'none' : 'livewell';
       if (this.lastState) this.render(this.lastState, true);
+      return;
+    }
+    if (target.closest('#btn-sonar-toggle')) {
+      this.sonarCollapsed = !this.sonarCollapsed;
+      const scope = this.root.querySelector('#sonar-scope');
+      scope?.classList.toggle('collapsed', this.sonarCollapsed);
+      const tog = this.root.querySelector('#btn-sonar-toggle');
+      if (tog) tog.textContent = this.sonarCollapsed ? '▲' : '▼';
+      return;
+    }
+    if (target.closest('#btn-twitch-btn')) {
+      this.callbacks.onTwitch();
+      return;
+    }
+    if (target.closest('#btn-speed-minus')) {
+      this.callbacks.onSpeedDelta(-0.1);
+      return;
+    }
+    if (target.closest('#btn-speed-plus')) {
+      this.callbacks.onSpeedDelta(0.1);
       return;
     }
     if (target.closest('#btn-close-drawer') || target.id === 'drawer-backdrop') {
@@ -106,6 +169,94 @@ export class HUD {
     }
   };
 
+  private handlePointerDown = (e: PointerEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    const reelBtn = target.closest('#btn-reel-hold') as HTMLElement | null;
+    if (reelBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.reelPointerId = e.pointerId;
+      this.reelHeld = true;
+      try {
+        reelBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if unsupported
+      }
+      reelBtn.classList.add('held');
+      this.callbacks.onReelHold(true);
+      return;
+    }
+
+    const stickEl = target.closest('#rod-thumbstick') as HTMLElement | null;
+    if (stickEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.stickPointerId = e.pointerId;
+      try {
+        stickEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if unsupported
+      }
+      this.updateStickFromPointer(stickEl, e.clientX, e.clientY);
+      return;
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.stickPointerId === null || e.pointerId !== this.stickPointerId) return;
+    const stickEl = this.root.querySelector('#rod-thumbstick') as HTMLElement | null;
+    if (!stickEl) return;
+    e.preventDefault();
+    this.updateStickFromPointer(stickEl, e.clientX, e.clientY);
+  };
+
+  private handlePointerUpOrCancel = (e: PointerEvent): void => {
+    if (this.reelPointerId !== null && e.pointerId === this.reelPointerId) {
+      this.reelPointerId = null;
+      this.reelHeld = false;
+      const reelBtn = this.root.querySelector('#btn-reel-hold');
+      reelBtn?.classList.remove('held');
+      this.callbacks.onReelHold(false);
+    }
+    if (this.stickPointerId !== null && e.pointerId === this.stickPointerId) {
+      this.stickPointerId = null;
+      this.stickX = 0;
+      this.stickY = 0;
+      this.callbacks.onRodStick(0, 0, false);
+      const knob = this.root.querySelector('#rod-stick-knob') as HTMLElement | null;
+      if (knob) {
+        knob.style.transform = 'translate(0px, 0px)';
+        knob.classList.remove('great');
+      }
+    }
+  };
+
+  private updateStickFromPointer(stickEl: HTMLElement, clientX: number, clientY: number): void {
+    const rect = stickEl.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxRadius = Math.max(24, rect.width * 0.31);
+
+    let dx = (clientX - cx) / maxRadius;
+    let dy = (cy - clientY) / maxRadius; // +1 = UP (lift rod high), -1 = DOWN (bow tip)
+    const mag = Math.hypot(dx, dy);
+    if (mag > 1) {
+      dx /= mag;
+      dy /= mag;
+    }
+
+    this.stickX = dx;
+    this.stickY = dy;
+    this.callbacks.onRodStick(dx, dy, true);
+
+    const knob = this.root.querySelector('#rod-stick-knob') as HTMLElement | null;
+    if (knob) {
+      knob.style.transform = `translate(${(dx * maxRadius).toFixed(1)}px, ${(-dy * maxRadius).toFixed(1)}px)`;
+    }
+  }
+
   private handleHotkey = (e: KeyboardEvent): void => {
     if (!this.lastState || this.lastState.phase === 'title') return;
     if (e.code === 'KeyT') {
@@ -129,7 +280,6 @@ export class HUD {
   public triggerUnderwaterTransition(submerged: boolean): void {
     this.lensEl.classList.toggle('active', submerged);
     this.flashEl.classList.remove('pulse');
-    // Force reflow to restart flash transition cleanly
     void this.flashEl.offsetWidth;
     this.flashEl.classList.add('pulse');
   }
@@ -138,7 +288,7 @@ export class HUD {
     this.lastState = state;
     this.lensEl.classList.toggle('active', state.isUnderwater);
 
-    // Rebuild full chrome ONLY when discrete UI chrome state changes (prevents stale buttons!)
+    // Full chrome rebuild ONLY on discrete UI changes so REEL & THUMB STICK never lose pointer capture!
     const chromeSig = [
       state.phase === 'title' ? 'title' : 'game',
       state.phase === 'landed' ? (state.currentCatch?.id ?? 'landed') : 'noland',
@@ -159,31 +309,39 @@ export class HUD {
 
     if (state.phase !== 'title') {
       this.updateDynamicTelemetry(state);
-      this.drawSonar(state);
+      if (!this.sonarCollapsed) {
+        this.drawSonar(state);
+      }
     }
   }
 
   private rebuildDom(s: HUDState): void {
     if (s.phase === 'title') {
       this.root.innerHTML = `
+        <div class="gui-frame-corners" aria-hidden="true">
+          <div class="gui-corner tl">${CORNER_SVG}</div>
+          <div class="gui-corner tr">${CORNER_SVG}</div>
+          <div class="gui-corner bl">${CORNER_SVG}</div>
+          <div class="gui-corner br">${CORNER_SVG}</div>
+        </div>
         <div class="title-overlay">
           <div class="title-brand">
             <div class="title-portrait-row">
               <img src="./textures/angus_caricature.png" alt="Captain Angus caricature portrait" class="title-angus-portrait" />
               <div>
-                <div class="title-eyebrow">Wolastoq · Fredericton, New Brunswick</div>
+                <div class="title-eyebrow">Wolastoq · Fredericton, NB</div>
                 <h1 class="title-heading">ANGUS<br/>ANGLING</h1>
               </div>
             </div>
-            <div class="title-rule"></div>
+            <div class="title-rope-rule"></div>
             <p class="title-sub">
-              Cast from a red Lowe 165 Stinger aluminum bass boat beneath the Bill Thorpe Walking Bridge.
-              Follow every lure straight below the surface to watch the strike unfold in real time.
+              Cast from a red Lowe 165 Stinger beneath the Bill Thorpe Walking Bridge.
+              Dive below the surface to watch every lure wobble, flash, and draw the strike.
             </p>
           </div>
           <div class="title-actions">
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Saint John River Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon</div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon</div>
           </div>
         </div>
       `;
@@ -192,12 +350,11 @@ export class HUD {
 
     const spot = SPOTS[s.spotId];
     const lure = LURES[s.lureId];
-    const weathers: WeatherPreset[] = ['dawn', 'noon', 'sunset', 'mist'];
 
-    const crownHtml = TRIPLE_CROWN_SPECIES.map((id) => {
+    const crownStars = TRIPLE_CROWN_SPECIES.map((id) => {
       const caught = s.tripleCrownCaught.includes(id);
-      const label = id === 'striped-bass' ? 'Striper' : id === 'sturgeon' ? 'Sturgeon' : 'Muskie';
-      return `<span class="crown-badge ${caught ? 'caught' : ''}">${caught ? '★' : '○'} ${label}</span>`;
+      const title = id === 'striped-bass' ? 'Striped Bass' : id === 'sturgeon' ? 'Shortnose Sturgeon' : 'Muskellunge';
+      return `<span class="crown-star ${caught ? 'caught' : ''}" title="Triple Crown: ${title}">★</span>`;
     }).join('');
 
     const drawerHtml =
@@ -208,67 +365,116 @@ export class HUD {
           : '';
 
     this.root.innerHTML = `
-      <!-- Top Left: Captain Medallion, Spot, Weather, Triple Crown -->
+      <!-- Subtle Illustrated Maritime Corner Wrapper -->
+      <div class="gui-frame-corners" aria-hidden="true">
+        <div class="gui-corner tl">${CORNER_SVG}</div>
+        <div class="gui-corner tr">${CORNER_SVG}</div>
+        <div class="gui-corner bl">${CORNER_SVG}</div>
+        <div class="gui-corner br">${CORNER_SVG}</div>
+      </div>
+
+      <!-- Top-Left: Single Integrated Captain & Spot Crest -->
       <div class="hud-top-left hud-interactive">
-        <div class="hud-panel spot-card spot-card-with-captain">
-          <button id="btn-captain-log" class="captain-medallion-btn" title="Angus's Livewell & Log (L)" aria-label="Open Angus Livewell">
+        <div class="maritime-panel captain-crest-wrap">
+          <button id="btn-captain-log" class="captain-medallion-btn" title="Captain Angus's Log (L)" aria-label="Open Angus Livewell">
             <img src="./textures/angus_caricature.png" alt="Capt. Angus" class="captain-medallion-img" />
           </button>
-          <div>
-            <div class="spot-name">${spot.name}</div>
-            <div class="spot-sub">${spot.coordinates} · ${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</div>
-          </div>
-        </div>
-        <div class="hud-panel weather-strip">
-          ${weathers
-            .map(
-              (w) =>
-                `<button class="weather-btn ${s.weather === w ? 'active' : ''}" data-weather="${w}">${w}</button>`
-            )
-            .join('')}
-        </div>
-        <div class="hud-panel crown-strip">
-          <span class="crown-label">Crown</span>
-          ${crownHtml}
+          <button id="btn-spots" class="spot-plate-btn" title="Change River Spot (M)">
+            <span class="spot-name">${spot.name}</span>
+            <span class="spot-meta-row">
+              <span>${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</span>
+              <span>·</span>
+              <span class="crown-stars">${crownStars}</span>
+            </span>
+          </button>
         </div>
       </div>
 
-      <!-- Top Right: Camera Toggle, Audio, Help -->
-      <div class="hud-top-right hud-interactive">
-        <button id="btn-cam-toggle" class="hud-chip-btn ${s.isUnderwater ? 'active' : ''}">
-          ${s.isUnderwater ? 'Underwater Cam · V' : 'Deck Cam · V'}
-        </button>
-        <button id="btn-mute" class="hud-chip-btn">${s.muted ? 'Muted' : 'Audio'}</button>
-        <button id="btn-help" class="hud-chip-btn">Controls · H</button>
+      <!-- Top-Right: Single Integrated Brass Utility Strip -->
+      <div class="maritime-panel hud-top-right hud-interactive">
+        <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
+        <span class="util-sep"></span>
+        <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'} · V</button>
+        <span class="util-sep"></span>
+        <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
+        <span class="util-sep"></span>
+        <button id="btn-mute" class="util-btn" title="Toggle Audio">${s.muted ? 'Mute' : 'SFX'}</button>
+        <button id="btn-help" class="util-btn" title="Controls (H)">?</button>
       </div>
 
       <div id="hud-toast-slot"></div>
 
-      <!-- Bottom Left: Live Lowrance 2D Sonar -->
-      <div class="hud-panel sonar-widget">
-        <div class="sonar-header">
-          <span>Lowrance 2D</span>
-          <span class="sonar-depth-val" id="sonar-depth-val">${s.bottomDepthFt} ft</span>
-        </div>
-        <canvas id="sonar-canvas" width="208" height="112"></canvas>
-      </div>
-
-      <!-- Bottom Center: Dynamic Phase Telemetry -->
-      <div class="hud-center-bottom" id="hud-center-slot"></div>
-
-      <!-- Bottom Right: Active Lure & Drawers -->
-      <div class="hud-bottom-right hud-interactive">
-        <div class="hud-panel active-lure-pill">
-          <div class="lure-swatch" style="background:${lure.primaryColor}; box-shadow: 0 0 0 2px ${lure.accentColor};"></div>
-          <div>
-            <div class="lure-pill-name">${lure.name}</div>
-            <div class="lure-pill-meta">${lure.variant} · ${lure.targetDepthFt[0]}–${lure.targetDepthFt[1]} ft</div>
+      <!-- Bottom-Left: Integrated Baitcaster REEL Button Dock + Collapsible Brass Sonar -->
+      <div class="left-control-dock hud-interactive">
+        <div class="reel-dock">
+          <div class="reel-btn-wrap">
+            <svg class="reel-gauge-svg" viewBox="0 0 112 112" aria-hidden="true">
+              <circle class="reel-gauge-bg" cx="56" cy="56" r="49" />
+              <circle
+                id="reel-gauge-arc"
+                class="reel-gauge-arc"
+                cx="56"
+                cy="56"
+                r="49"
+                stroke-dasharray="${REEL_CIRCUMFERENCE.toFixed(2)}"
+                stroke-dashoffset="${REEL_CIRCUMFERENCE.toFixed(2)}"
+              />
+            </svg>
+            <button id="btn-reel-hold" class="reel-action-btn ${this.reelHeld ? 'held' : ''}" aria-label="Cast and Reel">
+              <svg id="reel-crank-svg" class="reel-crank-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <circle cx="32" cy="32" r="24" stroke="#c8943a" stroke-width="3" fill="rgba(12,20,22,0.45)"/>
+                <circle cx="32" cy="32" r="17" stroke="#0a1113" stroke-width="2" fill="none" stroke-dasharray="4 3"/>
+                <rect x="28" y="8" width="8" height="48" rx="4" fill="#c8943a" stroke="#0a1113" stroke-width="2.2"/>
+                <circle cx="32" cy="11" r="5" fill="#d9c096" stroke="#0a1113" stroke-width="2"/>
+                <circle cx="32" cy="53" r="5" fill="#d9c096" stroke="#0a1113" stroke-width="2"/>
+                <circle cx="32" cy="32" r="7" fill="#ecc46e" stroke="#0a1113" stroke-width="2"/>
+                <circle cx="32" cy="32" r="2.6" fill="#0a1113"/>
+              </svg>
+              <span id="reel-btn-label" class="reel-btn-label">Cast</span>
+            </button>
+          </div>
+          <div class="reel-sub-controls">
+            <button id="btn-speed-minus" class="brass-mini-btn" title="Slower / Lower Drag (Q)">−</button>
+            <button id="btn-twitch-btn" class="brass-mini-btn twitch" title="Twitch / Set Hook (Right-Click / Space)">Jig</button>
+            <button id="btn-speed-plus" class="brass-mini-btn" title="Faster / Higher Drag (E)">+</button>
           </div>
         </div>
-        <div class="drawer-buttons">
-          <button id="btn-tackle" class="hud-chip-btn">Tackle · T</button>
-          <button id="btn-spots" class="hud-chip-btn">Spots · M</button>
-          <button id="btn-livewell" class="hud-chip-btn">Log (${s.catchLog.length}) · L</button>
+
+        <div id="sonar-scope" class="maritime-panel sonar-scope ${this.sonarCollapsed ? 'collapsed' : ''}">
+          <div class="sonar-header">
+            <button id="btn-sonar-toggle" class="sonar-toggle-btn" title="Toggle Sonar">${this.sonarCollapsed ? '▲' : '▼'}</button>
+            <span>Sonar</span>
+            <span class="sonar-depth-val" id="sonar-depth-val">${s.bottomDepthFt} ft</span>
+          </div>
+          <canvas id="sonar-canvas" width="160" height="80"></canvas>
+        </div>
+      </div>
+
+      <!-- Bottom-Center: Minimal Contextual Telemetry Ribbon -->
+      <div class="hud-center-bottom" id="hud-center-slot"></div>
+
+      <!-- Bottom-Right: Active Lure Chip + Integrated ROD ANGLE Thumb Stick -->
+      <div class="right-stick-dock hud-interactive">
+        <button id="btn-tackle-chip" class="maritime-panel lure-chip-btn" title="Swap Lure (1–5 / T)">
+          <span class="lure-swatch" style="background:${lure.primaryColor};"></span>
+          <span class="lure-chip-name">${lure.name.split(' ').slice(-2).join(' ')}</span>
+        </button>
+        <div class="stick-dock">
+          <div id="rod-thumbstick" class="rod-thumbstick" role="slider" aria-label="Rod Angle Thumb Stick">
+            <svg class="stick-compass-svg" viewBox="0 0 118 118" aria-hidden="true">
+              <circle cx="59" cy="59" r="50" stroke="rgba(236,196,110,0.2)" stroke-width="1.2" fill="none" stroke-dasharray="3 5"/>
+              <line x1="59" y1="15" x2="59" y2="103" stroke="rgba(236,196,110,0.14)" stroke-width="1"/>
+              <line x1="15" y1="59" x2="103" y2="59" stroke="rgba(236,196,110,0.14)" stroke-width="1"/>
+              <path id="stick-guide-left" class="stick-guide-arc" d="M 28 32 A 42 42 0 0 0 28 86" />
+              <path id="stick-guide-right" class="stick-guide-arc" d="M 90 32 A 42 42 0 0 1 90 86" />
+            </svg>
+            <span class="stick-cardinal n">LIFT</span>
+            <span class="stick-cardinal s">BOW</span>
+            <span class="stick-cardinal w">L</span>
+            <span class="stick-cardinal e">R</span>
+            <div id="rod-stick-knob" class="rod-stick-knob"></div>
+          </div>
+          <span class="stick-label">Rod Angle</span>
         </div>
       </div>
 
@@ -276,121 +482,169 @@ export class HUD {
     `;
 
     this.sonarCanvas = this.root.querySelector('#sonar-canvas');
+    // Re-sync knob position if chrome rebuilt mid-drag
+    if (this.stickPointerId !== null) {
+      const knob = this.root.querySelector('#rod-stick-knob') as HTMLElement | null;
+      const stickEl = this.root.querySelector('#rod-thumbstick') as HTMLElement | null;
+      if (knob && stickEl) {
+        const maxR = Math.max(24, stickEl.getBoundingClientRect().width * 0.31);
+        knob.style.transform = `translate(${(this.stickX * maxR).toFixed(1)}px, ${(-this.stickY * maxR).toFixed(1)}px)`;
+      }
+    }
   }
 
   private updateDynamicTelemetry(s: HUDState): void {
-    const centerSlot = this.root.querySelector('#hud-center-slot');
-    const toastSlot = this.root.querySelector('#hud-toast-slot');
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.lastSpinTs) / 1000);
+    this.lastSpinTs = now;
+
+    // Update persistent Left REEL button crank animation, label, and circular SVG gauge arc
+    const reelBtn = this.root.querySelector('#btn-reel-hold');
+    const reelLabel = this.root.querySelector('#reel-btn-label');
+    const crankSvg = this.root.querySelector('#reel-crank-svg') as HTMLElement | null;
+    const gaugeArc = this.root.querySelector('#reel-gauge-arc') as SVGCircleElement | null;
+
+    if (reelBtn) {
+      reelBtn.classList.toggle('strike-ready', s.phase === 'strike');
+    }
+    if (reelLabel) {
+      const nextLabel =
+        s.phase === 'ready'
+          ? 'Cast'
+          : s.phase === 'charging'
+            ? `${Math.round(s.castPower * 100)}%`
+            : s.phase === 'strike'
+              ? 'Hook!'
+              : s.phase === 'fighting'
+                ? 'Reel!'
+                : 'Reel';
+      if (reelLabel.textContent !== nextLabel) reelLabel.textContent = nextLabel;
+    }
+    if (crankSvg && (s.isReeling || this.reelHeld)) {
+      this.reelSpinAngle = (this.reelSpinAngle + dt * (s.phase === 'fighting' ? 420 : 280)) % 360;
+      crankSvg.style.transform = `rotate(${this.reelSpinAngle.toFixed(1)}deg)`;
+    }
+    if (gaugeArc) {
+      let pct = s.retrieveSpeed;
+      let stroke = '#57c7bb';
+      if (s.phase === 'charging') {
+        pct = s.castPower;
+        stroke = pct > 0.78 ? '#dc2f2f' : '#ecc46e';
+      } else if (s.phase === 'fighting') {
+        pct = s.tension;
+        stroke = pct > 0.8 ? '#ef4444' : pct > 0.62 ? '#ecc46e' : '#57c7bb';
+      } else if (s.phase === 'strike') {
+        pct = s.strikeWindowPct;
+        stroke = '#dc2f2f';
+      } else if (s.phase === 'ready') {
+        pct = 0.08;
+        stroke = '#c8943a';
+      }
+      const offset = REEL_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, pct)));
+      gaugeArc.setAttribute('stroke-dashoffset', offset.toFixed(1));
+      gaugeArc.setAttribute('stroke', stroke);
+    }
+
+    // Update persistent Right Thumb Stick counter-pull guide arcs & glow feedback
+    const leftArc = this.root.querySelector('#stick-guide-left');
+    const rightArc = this.root.querySelector('#stick-guide-right');
+    const knob = this.root.querySelector('#rod-stick-knob');
+    if (leftArc && rightArc) {
+      // Counter-pull is OPPOSITE fish.runDir
+      leftArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir > 0);
+      rightArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir < 0);
+    }
+    if (knob) {
+      knob.classList.toggle('great', s.phase === 'fighting' && s.rodAngleQuality !== 'neutral');
+    }
+
+    // Sonar depth text
     const depthEl = this.root.querySelector('#sonar-depth-val');
     if (depthEl) {
       const txt = `${s.bottomDepthFt} ft`;
       if (depthEl.textContent !== txt) depthEl.textContent = txt;
     }
+
+    // Toast slot
+    const toastSlot = this.root.querySelector('#hud-toast-slot');
     if (toastSlot) {
       const desiredToast = s.toastMessage
         ? `<div class="hud-toast">${escapeHtml(s.toastMessage)}</div>`
         : '';
       if (toastSlot.innerHTML !== desiredToast) toastSlot.innerHTML = desiredToast;
     }
+
+    // Minimal Bottom-Center Contextual Ribbon
+    const centerSlot = this.root.querySelector('#hud-center-slot');
     if (!centerSlot) return;
 
-    const spot = SPOTS[s.spotId];
     let centerHtml = '';
     if (s.phase === 'charging') {
       centerHtml = `
-        <div class="hud-panel power-bar-wrap">
+        <div class="maritime-panel fight-ribbon">
           <div class="bar-label-row">
             <span>Cast Power</span>
-            <span style="color:var(--amber)">${Math.round(10 + s.castPower * 28)}m · ${Math.round(s.castPower * 100)}%</span>
+            <span style="color:var(--brass-bright)">${Math.round(10 + s.castPower * 28)}m · ${Math.round(s.castPower * 100)}%</span>
           </div>
-          <div class="bar-track">
-            <div class="bar-fill power" style="width:${Math.round(s.castPower * 100)}%"></div>
-          </div>
+          <div class="bar-track"><div class="bar-fill power" style="width:${Math.round(s.castPower * 100)}%"></div></div>
         </div>
-        <div class="context-hint">Release Click / Space to Cast</div>
       `;
     } else if (s.phase === 'strike') {
-      centerHtml = `
-        <div class="strike-alert">STRIKE · ${s.strikeSpeciesName ?? 'FISH ON'}</div>
-        <div class="context-hint">Click or Press Space to Set the Hook!</div>
-      `;
+      centerHtml = `<div class="strike-pill">STRIKE · ${s.strikeSpeciesName ?? 'FISH ON'}!</div>`;
     } else if (s.phase === 'fighting') {
-      const warnText =
-        s.lineWarning === 'critical'
-          ? 'CRITICAL TENSION!'
-          : s.lineWarning === 'high'
-            ? 'HIGH TENSION'
-            : s.lineWarning === 'slack'
-              ? 'KEEP LINE TAUT'
-              : s.fishBreaching
-                ? 'BREACHING!'
-                : 'SWEET SPOT';
-      const warnColor =
-        s.lineWarning === 'critical' || s.lineWarning === 'high' ? '#ef4444' : '#6ee7dc';
+      const badge =
+        s.rodAngleQuality === 'counter'
+          ? 'COUNTER ANGLE!'
+          : s.rodAngleQuality === 'lift'
+            ? 'PUMPING!'
+            : s.rodAngleQuality === 'bow'
+              ? 'BOWED TO JUMP!'
+              : s.lineWarning === 'critical'
+                ? 'HIGH TENSION!'
+                : s.lineWarning === 'slack'
+                  ? 'KEEP TAUT'
+                  : 'SWEET SPOT';
+      const badgeColor =
+        s.rodAngleQuality !== 'neutral'
+          ? '#ecc46e'
+          : s.lineWarning === 'critical' || s.lineWarning === 'high'
+            ? '#ef4444'
+            : '#57c7bb';
       centerHtml = `
-        <div class="hud-panel fight-bar-wrap">
+        <div class="maritime-panel fight-ribbon">
           <div class="bar-label-row">
             <span>${s.hookedSpeciesName ?? 'Fish'} · ${s.fishDistanceFt} ft</span>
-            <span style="color:${warnColor}">${warnText}</span>
+            <span style="color:${badgeColor}">${badge}</span>
           </div>
-          <div class="bar-track" style="margin-bottom:8px;">
-            <div class="bar-fill ${s.tension > 0.76 ? 'tension-high' : 'tension-ok'}" style="width:${Math.round(s.tension * 100)}%"></div>
-          </div>
-          <div class="bar-label-row" style="margin-bottom:4px;">
-            <span>Fish Stamina</span>
-            <span>Drag ${Math.round(s.dragSetting * 100)}%</span>
-          </div>
-          <div class="bar-track">
+          <div class="bar-track" style="margin-bottom:5px;">
             <div class="bar-fill stamina" style="width:${Math.round(s.fishStamina * 100)}%"></div>
           </div>
+          <div class="bar-label-row" style="margin-bottom:0;">
+            <span style="color:var(--parchment-muted)">Stamina</span>
+            <span style="color:var(--brass-bright)">Drag ${Math.round(s.dragSetting * 100)}%</span>
+          </div>
         </div>
-        <div class="context-hint">Hold Click to Reel · Scroll / Q-E Adjust Drag · Move Mouse to Steer Rod</div>
       `;
     } else if (s.phase === 'retrieving') {
       centerHtml = `
-        ${s.followingCount > 0 ? `<div class="follow-alert">● ${s.followingSpecies ?? 'Fish'} Tracking Lure!</div>` : ''}
-        <div class="hud-panel telemetry-box">
-          <div class="telemetry-metric">
-            <span class="metric-label">Lure Depth</span>
-            <span class="metric-value teal">${s.lureDepthFt.toFixed(1)} ft</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="telemetry-metric">
-            <span class="metric-label">Distance</span>
-            <span class="metric-value">${s.lureDistanceFt} ft</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="telemetry-metric">
-            <span class="metric-label">Action</span>
-            <span class="metric-value amber" style="font-size:13px;">${s.lureActionLabel}</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="telemetry-metric">
-            <span class="metric-label">Speed</span>
-            <span class="metric-value">${Math.round(s.retrieveSpeed * 100)}%</span>
-          </div>
+        ${s.followingCount > 0 ? `<div class="follow-pill">● ${s.followingSpecies ?? 'Fish'} Tracking!</div>` : ''}
+        <div class="maritime-panel telemetry-ribbon">
+          <div class="ribbon-item"><span class="ribbon-label">Depth</span><span class="ribbon-val teal">${s.lureDepthFt.toFixed(1)} ft</span></div>
+          <span class="ribbon-sep"></span>
+          <div class="ribbon-item"><span class="ribbon-label">Dist</span><span class="ribbon-val">${s.lureDistanceFt} ft</span></div>
+          <span class="ribbon-sep"></span>
+          <div class="ribbon-item"><span class="ribbon-val amber" style="font-size:12px;">${s.lureActionLabel}</span></div>
         </div>
-        <div class="context-hint">Hold Click / W Reel · Right-Click / Space Twitch · Scroll Speed · V Surface Peek</div>
       `;
     } else if (s.phase === 'ready') {
       centerHtml = `
-        <div class="hud-panel telemetry-box">
-          <div class="telemetry-metric">
-            <span class="metric-label">Target Range</span>
-            <span class="metric-value">${s.aimDistanceFt} ft</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="telemetry-metric">
-            <span class="metric-label">River Depth</span>
-            <span class="metric-value teal">${s.aimDepthFt} ft</span>
-          </div>
-          <div class="metric-divider"></div>
-          <div class="telemetry-metric">
-            <span class="metric-label">Current</span>
-            <span class="metric-value amber">${spot.currentSpeed.toFixed(1)} m/s</span>
-          </div>
+        <div class="maritime-panel telemetry-ribbon">
+          <div class="ribbon-item"><span class="ribbon-label">Range</span><span class="ribbon-val">${s.aimDistanceFt} ft</span></div>
+          <span class="ribbon-sep"></span>
+          <div class="ribbon-item"><span class="ribbon-label">Depth</span><span class="ribbon-val teal">${s.aimDepthFt} ft</span></div>
+          <span class="ribbon-sep"></span>
+          <div class="ribbon-item"><span class="ribbon-label">Spd</span><span class="ribbon-val amber">${Math.round(s.retrieveSpeed * 100)}%</span></div>
         </div>
-        <div class="context-hint">Move Mouse to Aim · Hold Left-Click or Space to Cast · 1–5 Quick Lures</div>
       `;
     }
 
@@ -415,14 +669,14 @@ export class HUD {
                   <button class="option-card ${s.lureId === l.id ? 'selected' : ''}" data-lure="${l.id}">
                     <div class="option-card-head">
                       <span class="option-card-title" style="display:flex;align-items:center;gap:8px;">
-                        <span style="width:10px;height:10px;border-radius:50%;background:${l.primaryColor};display:inline-block;"></span>
+                        <span style="width:10px;height:10px;border-radius:50%;background:${l.primaryColor};border:1.5px solid #0a1113;display:inline-block;"></span>
                         ${l.name}
                       </span>
                       <span class="option-tag">Key ${l.hotkey}</span>
                     </div>
                     <div class="option-desc">${l.description}</div>
                     <div class="option-meta-row">${l.targetDepthFt[0]}–${l.targetDepthFt[1]} ft · ${l.shortAction}</div>
-                    <div class="option-meta-row" style="color:var(--text-muted);margin-top:3px;">Best for: ${targetNames}</div>
+                    <div class="option-meta-row" style="color:var(--parchment-muted);margin-top:3px;">Best for: ${targetNames}</div>
                   </button>
                 `;
               }).join('')}
@@ -461,13 +715,13 @@ export class HUD {
       const pbHtml = Object.entries(SPECIES)
         .map(([id, spec]) => {
           const pb = s.personalBests[id as keyof typeof s.personalBests];
-          return `<div class="log-row"><span>${spec.tripleCrown ? '★ ' : ''}${spec.name}</span><span style="font-family:var(--font-mono);color:${pb ? 'var(--amber)' : 'var(--text-muted)'}">${pb ? `${pb.toFixed(1)} lb` : '—'}</span></div>`;
+          return `<div class="log-row"><span>${spec.tripleCrown ? '★ ' : ''}${spec.name}</span><span style="font-family:var(--font-mono);color:${pb ? 'var(--brass-bright)' : 'var(--parchment-muted)'}">${pb ? `${pb.toFixed(1)} lb` : '—'}</span></div>`;
         })
         .join('');
 
       const recentHtml =
         s.catchLog.length === 0
-          ? `<div class="option-desc" style="padding:10px 0;">No catches logged yet — cast beneath the Bill Thorpe Walking Bridge to get started.</div>`
+          ? `<div class="option-desc" style="padding:10px 0;">No catches logged yet — hold the left REEL button or click to cast beneath the Bill Thorpe Walking Bridge.</div>`
           : s.catchLog
               .slice(0, 14)
               .map(
@@ -475,7 +729,7 @@ export class HUD {
                 <div class="log-row">
                   <div>
                     <strong>${c.speciesName}</strong>
-                    <span style="color:var(--text-muted);font-size:11px;margin-left:6px;">${c.spotName} · ${c.lureName}</span>
+                    <span style="color:var(--parchment-muted);font-size:11px;margin-left:6px;">${c.spotName} · ${c.lureName}</span>
                   </div>
                   <span style="font-family:var(--font-mono);color:var(--teal);">${c.weightLb.toFixed(1)} lb · ${c.lengthIn.toFixed(1)}"</span>
                 </div>
@@ -487,7 +741,7 @@ export class HUD {
         <div class="drawer-backdrop hud-interactive" id="drawer-backdrop">
           <div class="drawer-modal">
             <div class="drawer-header">
-              <div class="drawer-title">Angus’s Livewell & Personal Bests</div>
+              <div class="drawer-title">Captain Angus’s Livewell & Log</div>
               <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
             </div>
             <div class="drawer-body">
@@ -498,9 +752,9 @@ export class HUD {
                   <div class="captain-profile-stats">Total Logged: ${s.catchLog.length} · Triple Crown: ${s.tripleCrownCaught.length} / 3 · Lowe 165 Stinger</div>
                 </div>
               </div>
-              <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--amber);">Personal Bests</div>
+              <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--brass-bright);">Personal Bests</div>
               <div class="drawer-body drawer-grid-2" style="padding:0;">${pbHtml}</div>
-              <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--amber);margin-top:10px;">Recent Catches</div>
+              <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--brass-bright);margin-top:8px;">Recent Catches</div>
               ${recentHtml}
             </div>
           </div>
@@ -508,7 +762,6 @@ export class HUD {
       `;
     }
 
-    // Controls modal
     return `
       <div class="drawer-backdrop hud-interactive" id="drawer-backdrop">
         <div class="drawer-modal" style="width:min(520px,100%);">
@@ -517,14 +770,13 @@ export class HUD {
             <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
           </div>
           <div class="drawer-body controls-list">
-            <div class="control-row"><span>Aim Cast on River</span><span class="kbd">Mouse</span></div>
-            <div class="control-row"><span>Charge & Cast / Set Hook</span><span class="kbd">Left Click / Space</span></div>
-            <div class="control-row"><span>Reel Lure / Fight Fish</span><span class="kbd">Hold Left Click / W</span></div>
-            <div class="control-row"><span>Twitch / Slash / Hop Lure</span><span class="kbd">Right Click / Space</span></div>
-            <div class="control-row"><span>Retrieve Speed / Drag</span><span class="kbd">Scroll / Q · E</span></div>
-            <div class="control-row"><span>Toggle Underwater / Boat Cam</span><span class="kbd">V</span></div>
+            <div class="control-row"><span>Cast / Set Hook / Reel</span><span class="kbd">Left Reel Btn / Click / W</span></div>
+            <div class="control-row"><span>Angle Rod / Counter-Pull / Lift</span><span class="kbd">Right Thumb Stick</span></div>
+            <div class="control-row"><span>Twitch / Slash / Hop Lure</span><span class="kbd">Jig Btn / Right-Click / Space</span></div>
+            <div class="control-row"><span>Retrieve Speed / Drag</span><span class="kbd">− / + · Scroll · Q / E</span></div>
+            <div class="control-row"><span>Surface / Underwater Camera</span><span class="kbd">V</span></div>
             <div class="control-row"><span>Quick-Select Lures</span><span class="kbd">1 – 5</span></div>
-            <div class="control-row"><span>Tackle Box / River Spots / Log</span><span class="kbd">T / M / L</span></div>
+            <div class="control-row"><span>Tackle / River Spots / Log</span><span class="kbd">T / M / L</span></div>
           </div>
         </div>
       </div>
@@ -539,18 +791,18 @@ export class HUD {
           <img src="./textures/angus_caricature.png" alt="Captain Angus celebrating catch" class="trophy-portrait" />
           <div class="trophy-eyebrow">${s.newTripleCrownComplete ? 'WOLASTOQ TRIPLE CROWN COMPLETE!' : 'Angus Landed It Boat-Side!'}</div>
           <div class="trophy-species">${c.speciesName}</div>
-          <div style="font-size:12px;color:var(--text-muted);">${c.spotName} · ${c.lureName}</div>
+          <div style="font-size:12px;color:var(--parchment-muted);">${c.spotName} · ${c.lureName}</div>
           <div class="trophy-badges">
             ${c.isPB ? '<span class="trophy-badge">Personal Best</span>' : ''}
             ${c.tripleCrown ? '<span class="trophy-badge">★ Triple Crown Species</span>' : ''}
           </div>
           <div class="trophy-stats">
             <div class="trophy-stat">
-              <div class="metric-label">Weight</div>
+              <div class="ribbon-label">Weight</div>
               <div class="trophy-stat-num">${c.weightLb.toFixed(1)} lb</div>
             </div>
             <div class="trophy-stat">
-              <div class="metric-label">Length</div>
+              <div class="ribbon-label">Length</div>
               <div class="trophy-stat-num">${c.lengthIn.toFixed(1)}"</div>
             </div>
           </div>
@@ -563,10 +815,6 @@ export class HUD {
     `;
   }
 
-  /**
-   * Draws real-time Lowrance 2D sonar reading: boat hull icon, riverbed contour,
-   * active lure depth marker, and real fish arches synced to 3D fish positions!
-   */
   private drawSonar(s: HUDState): void {
     const canvas = this.sonarCanvas;
     if (!canvas) return;
@@ -578,15 +826,13 @@ export class HUD {
     const maxDistM = 40;
     const maxDepthM = Math.max(8, SPOTS[s.spotId].maxDepthM + 1.4);
 
-    // Deep marine sonar gradient background
     const bg = ctx.createLinearGradient(0, 0, 0, h);
     bg.addColorStop(0, '#071b2d');
     bg.addColorStop(1, '#040d17');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle range grid lines
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.14)';
+    ctx.strokeStyle = 'rgba(236, 196, 110, 0.14)';
     ctx.lineWidth = 1;
     for (let i = 1; i <= 3; i++) {
       const gy = (i / 4) * h;
@@ -596,71 +842,63 @@ export class HUD {
       ctx.stroke();
     }
 
-    // Riverbed depth contour profile
     if (s.sonarBottomSamples.length > 1) {
       ctx.beginPath();
       ctx.moveTo(0, h);
       s.sonarBottomSamples.forEach((depthM, idx) => {
         const px = (idx / (s.sonarBottomSamples.length - 1)) * w;
-        const py = Math.min(h - 4, (depthM / maxDepthM) * h);
+        const py = Math.min(h - 3, (depthM / maxDepthM) * h);
         ctx.lineTo(px, py);
       });
       ctx.lineTo(w, h);
       ctx.closePath();
       const bedGrad = ctx.createLinearGradient(0, h * 0.45, 0, h);
-      bedGrad.addColorStop(0, '#c67d2d');
-      bedGrad.addColorStop(0.28, '#6e421d');
-      bedGrad.addColorStop(1, '#26170b');
+      bedGrad.addColorStop(0, '#c8943a');
+      bedGrad.addColorStop(0.32, '#6e421d');
+      bedGrad.addColorStop(1, '#241409');
       ctx.fillStyle = bedGrad;
       ctx.fill();
     }
 
-    // Real-time fish arches
     for (const echo of s.sonarEchoes) {
-      const ex = (Math.min(maxDistM, echo.distanceM) / maxDistM) * (w - 14) + 10;
-      const ey = Math.min(h - 8, (echo.depthM / maxDepthM) * h);
-      const r = 4 + echo.size * 5.2;
+      const ex = (Math.min(maxDistM, echo.distanceM) / maxDistM) * (w - 12) + 8;
+      const ey = Math.min(h - 6, (echo.depthM / maxDepthM) * h);
+      const r = 3 + echo.size * 4;
       ctx.strokeStyle =
         echo.state === 'follow' || echo.state === 'strike'
           ? '#ff5a5f'
           : echo.speciesId === 'muskie' || echo.speciesId === 'sturgeon' || echo.speciesId === 'striped-bass'
-            ? '#facc15'
-            : '#67e8f9';
-      ctx.lineWidth = echo.state === 'follow' ? 3 : 2;
+            ? '#ecc46e'
+            : '#57c7bb';
+      ctx.lineWidth = echo.state === 'follow' ? 2.6 : 1.8;
       ctx.beginPath();
-      ctx.arc(ex, ey + 3, r, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.arc(ex, ey + 2, r, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
     }
 
-    // Active lure marker
     if (s.sonarLureDistM !== null && s.sonarLureDepthM !== null) {
-      const lx = (Math.min(maxDistM, s.sonarLureDistM) / maxDistM) * (w - 14) + 10;
-      const ly = Math.min(h - 6, (s.sonarLureDepthM / maxDepthM) * h);
-      ctx.fillStyle = '#ffffff';
+      const lx = (Math.min(maxDistM, s.sonarLureDistM) / maxDistM) * (w - 12) + 8;
+      const ly = Math.min(h - 5, (s.sonarLureDepthM / maxDepthM) * h);
+      ctx.fillStyle = '#f5ebd4';
       ctx.beginPath();
-      ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
+      ctx.arc(lx, ly, 2.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 6.5, 0, Math.PI * 2);
-      ctx.stroke();
     }
 
-    // Tiny red Lowe boat icon at top-left
-    ctx.fillStyle = '#e03131';
-    ctx.fillRect(2, 2, 16, 4);
+    ctx.fillStyle = '#dc2f2f';
+    ctx.fillRect(2, 2, 13, 3.5);
   }
 
   public dispose(): void {
     this.root.removeEventListener('click', this.handleDelegatedClick);
+    this.root.removeEventListener('pointerdown', this.handlePointerDown);
+    this.root.removeEventListener('pointermove', this.handlePointerMove);
+    this.root.removeEventListener('pointerup', this.handlePointerUpOrCancel);
+    this.root.removeEventListener('pointercancel', this.handlePointerUpOrCancel);
     window.removeEventListener('keydown', this.handleHotkey);
   }
 }
 
 function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

@@ -1746,6 +1746,7 @@ export class FishSystem {
     hookedFish: ActiveFish | null;
     tension: number;
     rodSidePull: number;
+    rodLift?: number;
     isReeling: boolean;
     callbacks: FishUpdateCallbacks;
   }): {
@@ -1771,7 +1772,15 @@ export class FishSystem {
       fish.stateTimer += dt;
 
       if (fish === hookedFish && fish.state === 'fight') {
-        this.updateFightFish(fish, dt, params.tension, params.rodSidePull, params.isReeling, callbacks);
+        this.updateFightFish(
+          fish,
+          dt,
+          params.tension,
+          params.rodSidePull,
+          params.rodLift ?? 0,
+          params.isReeling,
+          callbacks
+        );
         continue;
       }
 
@@ -1959,6 +1968,7 @@ export class FishSystem {
     dt: number,
     tension: number,
     rodSidePull: number,
+    rodLift: number,
     isReeling: boolean,
     callbacks: FishUpdateCallbacks
   ): void {
@@ -1973,17 +1983,21 @@ export class FishSystem {
     }
 
     const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
-    const runStrength = spec.fightPower * (0.42 + staminaPct * 0.85);
+    const counterFactor = rodSidePull * fish.runDir < -0.25 ? 0.56 : 1.0;
+    const runStrength = spec.fightPower * (0.42 + staminaPct * 0.85) * counterFactor;
 
     // Lateral arcing dart + outward pull when fish has stamina
     const awayYaw = Math.atan2(-toBoat.x, -toBoat.z);
     const lateralYaw = awayYaw + fish.runDir * (0.85 + Math.sin(fish.stateTimer * 1.7) * 0.25);
 
-    // Reeling brings fish inward once player holds healthy tension
-    const pullTowardBoat = isReeling ? 1.85 + tension * 1.45 - runStrength * 0.55 : -runStrength * 0.85;
+    // Reeling or lifting/pumping rod brings fish inward faster
+    const liftPump = rodLift > 0.2 ? rodLift * 0.85 : 0;
+    const pullTowardBoat = isReeling
+      ? 1.85 + tension * 1.45 + liftPump - runStrength * 0.55
+      : liftPump * 0.6 - runStrength * 0.85;
     const towardYaw = Math.atan2(toBoat.x, toBoat.z);
 
-    fish.position.x += (Math.sin(lateralYaw) * runStrength * 1.35 + Math.sin(towardYaw) * pullTowardBoat - rodSidePull * 1.4) * dt;
+    fish.position.x += (Math.sin(lateralYaw) * runStrength * 1.35 + Math.sin(towardYaw) * pullTowardBoat - rodSidePull * 1.65) * dt;
     fish.position.z += (Math.cos(lateralYaw) * runStrength * 1.35 + Math.cos(towardYaw) * pullTowardBoat) * dt;
     fish.position.z = Math.max(2.9, Math.min(44, fish.position.z));
 
@@ -1998,13 +2012,15 @@ export class FishSystem {
       }
     } else {
       const bottomY = getRiverbedHeight(fish.position.x, fish.position.z, this.spot.id);
-      const targetY =
+      const liftBias = rodLift > 0.2 ? rodLift * 1.15 : 0;
+      const baseTargetY =
         fish.speciesId === 'sturgeon'
           ? Math.min(-0.85, bottomY + 0.65)
           : dist < 8
             ? -0.95
             : THREE.MathUtils.clamp(-1.8 - Math.sin(fish.stateTimer * 1.6) * 0.75, bottomY + 0.5, -0.7);
-      fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, dt * 2.2);
+      const targetY = THREE.MathUtils.clamp(baseTargetY + liftBias, bottomY + 0.45, -0.68);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, dt * (2.2 + (rodLift > 0.2 ? 0.9 : 0)));
 
       // Chance to explode out of the river surface!
       if (
