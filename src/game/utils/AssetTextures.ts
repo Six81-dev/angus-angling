@@ -78,13 +78,18 @@ export function getFishPBR(speciesId: SpeciesId): {
 } {
   const base = SPECIES_TEX_FILE[speciesId];
   return {
-    map: loadTex(`${base}.jpg`, { srgb: true, clamp: true }),
-    normalMap: loadTex(`${base}_normal.png`, { srgb: false, clamp: true }),
+    map: loadTex(`${base}.webp`, { srgb: true, clamp: true }),
+    normalMap: loadTex(`${base}_normal.webp`, { srgb: false, clamp: true }),
   };
 }
 
-export function getFishFinCutout(): THREE.Texture {
-  return loadTex('fish_fin.png', { srgb: true, clamp: true, cutout: true });
+export type FinTexture = 'fin_soft' | 'fin_spiny' | 'fin_spotted';
+
+/** Eight fin rays, tiling sideways; v runs from the fin root (0) to its edge (1). */
+export function getFinTexture(kind: FinTexture): THREE.Texture {
+  const tex = loadTex(`${kind}.webp`, { srgb: true, cutout: true });
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function getRiverbedPBR(repeat = 14): {
@@ -135,10 +140,6 @@ export function getSpruceCutout(): THREE.Texture {
   return loadTex('foliage_spruce.png', { srgb: true, clamp: true, cutout: true });
 }
 
-export function getMapleCutout(): THREE.Texture {
-  return loadTex('foliage_maple.png', { srgb: true, clamp: true, cutout: true });
-}
-
 export function getRiverBoulderPBR(repeatX = 1.8, repeatY = 1.8): {
   map: THREE.Texture;
   normalMap: THREE.Texture;
@@ -151,4 +152,17 @@ export function getRiverBoulderPBR(repeatX = 1.8, repeatY = 1.8): {
 
 export function getWeedCutout(): THREE.Texture {
   return loadTex('weed_milfoil.png', { srgb: true, clamp: true, cutout: true });
+}
+
+export function getWaterNormalTexture(): THREE.Texture {
+  return loadTex('water_normal.webp', { srgb: false });
+}
+
+export function getCausticsTexture(): THREE.Texture {
+  return loadTex('caustics.webp', { srgb: false });
+}
+
+/** Dense, near-neutral leaf cluster; instance tints supply the season's colour. */
+export function getLeafMassCutout(): THREE.Texture {
+  return loadTex('foliage_leafmass.webp', { srgb: true, clamp: true, cutout: true });
 }

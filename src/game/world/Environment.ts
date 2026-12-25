@@ -2,12 +2,24 @@ import * as THREE from 'three';
 import { SpotConfig, SpotId, WeatherPreset } from '../types';
 import { SPOTS } from '../data/spots';
 import {
+  createBroadleafCrown,
+  createConiferCrown,
+  createDistantRidges,
+  createReedClump,
+  createTrunk,
+} from './Foliage';
+import { PlanarReflection } from './PlanarReflection';
+import { SKY_FRAGMENT, SKY_VERTEX } from './SkyShader';
+import { WATER_OPTICS_GLSL, enableWaterOptics, initWaterOptics, waterOptics } from './WaterOptics';
+import { mergeStatic } from '../render/mergeStatic';
+import {
   getBarkPBR,
   getBridgeMasonryPBR,
-  getMapleCutout,
+  getLeafMassCutout,
   getRiverBoulderPBR,
   getRiverbedPBR,
   getSpruceCutout,
+  getWaterNormalTexture,
   getWeedCutout,
 } from '../utils/AssetTextures';
 
@@ -126,6 +138,18 @@ export function getWaterWaveHeight(x: number, z: number, time: number): number {
   return w1 + w2 + w3;
 }
 
+/** Bank profile: a steep cut at the water easing into a rolling river terrace. */
+function bankRise(dist: number, x: number, seed: number): number {
+  const steep = Math.pow(dist / 15.5, 1.45) * 6.4;
+  if (steep <= 6) return steep;
+  const roll = Math.sin(x * 0.041 + seed) * Math.cos(dist * 0.06 + seed * 2.0) * 0.7;
+  const t = 1 - Math.exp(-(steep - 6) / 9);
+  return 6 + 9 * t + roll * t * 2.0;
+}
+
+/** World rectangle (x0, z0, width, depth) covered by the terrain mesh and its lookup maps. */
+const MAP_RECT = { x: -260, z: -130, w: 520, d: 260 };
+
 /**
  * Deterministic riverbed elevation (always negative underwater, rising above 0 on banks).
  * Shared across terrain mesh, boulders, weeds, lure bottom collision, fish bounds, and Lowrance sonar.
@@ -165,7 +189,7 @@ export function getRiverbedHeight(x: number, z: number, spotId: SpotId): number 
 
   // Far bank slopes smoothly up into wooded New Brunswick shore
   if (farBankDist > 0) {
-    y = Math.max(y, -depth + Math.pow(farBankDist / 16, 1.45) * 6.5);
+    y = Math.max(y, -depth + bankRise(farBankDist, x, s));
   } else if (z > 58) {
     const t = (z - 58) / 16;
     y = THREE.MathUtils.lerp(y, -0.8, t * t);
@@ -173,7 +197,7 @@ export function getRiverbedHeight(x: number, z: number, spotId: SpotId): number 
 
   // Near bank behind the boat
   if (nearBankDist > 0) {
-    y = Math.max(y, -depth + Math.pow(nearBankDist / 15, 1.42) * 6.2);
+    y = Math.max(y, -depth + bankRise(nearBankDist, x, s + 5.1));
   } else if (z < -26) {
     const t = (-26 - z) / 16;
     y = THREE.MathUtils.lerp(y, -0.9, t * t);
@@ -278,143 +302,6 @@ function mergeSimpleGeometries(geometries: THREE.BufferGeometry[]): THREE.Buffer
   return merged;
 }
 
-/** Creates a slightly cupped botanical card anchored at bottom-center (0, 0, 0). */
-function createCuppedCard(
-  width: number,
-  height: number,
-  cupDepth = 0.22,
-  archBack = 0.14
-): THREE.BufferGeometry {
-  const geo = new THREE.PlaneGeometry(width, height, 2, 2);
-  geo.translate(0, height * 0.5, 0);
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const nx = x / (width * 0.5);
-    const ny = y / height;
-    // Soft transverse cup + subtle organic droop along the tip
-    const z = -nx * nx * cupDepth - ny * ny * archBack;
-    pos.setZ(i, z);
-  }
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Multi-tier crossed white spruce bough crown (zero cones!). */
-function createSpruceCrownGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const tiers = [
-    { y: 1.55, count: 4, yawOffset: 0.0, tilt: 1.12, w: 4.9, h: 3.8, rad: 0.12 },
-    { y: 3.05, count: 4, yawOffset: Math.PI * 0.25, tilt: 0.96, w: 4.25, h: 3.55, rad: 0.1 },
-    { y: 4.55, count: 4, yawOffset: 0.18, tilt: 0.8, w: 3.5, h: 3.2, rad: 0.08 },
-    { y: 6.05, count: 3, yawOffset: Math.PI * 0.35, tilt: 0.6, w: 2.65, h: 2.8, rad: 0.06 },
-    { y: 7.35, count: 3, yawOffset: 0.9, tilt: 0.38, w: 1.9, h: 2.45, rad: 0.04 },
-  ];
-
-  for (const t of tiers) {
-    for (let k = 0; k < t.count; k++) {
-      const yaw = t.yawOffset + (k * Math.PI * 2) / t.count + (k % 2 === 0 ? 0.08 : -0.07);
-      const card = createCuppedCard(t.w, t.h, 0.28, 0.22);
-      // Tilt card outward away from vertical trunk so wide needle spray fans out
-      card.rotateX(t.tilt);
-      card.translate(0, 0, t.rad);
-      card.rotateY(yaw);
-      card.translate(0, t.y, 0);
-      parts.push(card);
-    }
-  }
-
-  // Crossed pointed spire leader boughs at top
-  for (let k = 0; k < 2; k++) {
-    const tip = createCuppedCard(1.55, 2.5, 0.12, 0.04);
-    tip.rotateY(k * Math.PI * 0.5 + 0.3);
-    tip.translate(0, 8.2, 0);
-    parts.push(tip);
-  }
-
-  return mergeSimpleGeometries(parts);
-}
-
-/** Lush spreading sugar maple crown made of crossed alpha-cutout branch sprays (zero icosahedrons!). */
-function createMapleCrownGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // Lower outer spreading skirt sprays
-  for (let k = 0; k < 5; k++) {
-    const yaw = (k * Math.PI * 2) / 5 + 0.15;
-    const card = createCuppedCard(4.8, 4.15, 0.32, 0.25);
-    card.rotateX(0.95 + (k % 2) * 0.1);
-    card.translate(0, 0, 0.32);
-    card.rotateY(yaw);
-    card.translate(0, 4.2 + (k % 2) * 0.28, 0);
-    parts.push(card);
-  }
-
-  // Mid-upper billowing sprays
-  for (let k = 0; k < 4; k++) {
-    const yaw = Math.PI * 0.22 + (k * Math.PI * 2) / 4;
-    const card = createCuppedCard(4.6, 4.05, 0.3, 0.18);
-    card.rotateX(0.56);
-    card.translate(0, 0, 0.18);
-    card.rotateY(yaw);
-    card.translate(0, 5.5 + (k % 2) * 0.35, 0);
-    parts.push(card);
-  }
-
-  // Crossed upright interior canopy cards so crown reads full from every azimuth
-  for (let k = 0; k < 3; k++) {
-    const card = createCuppedCard(4.3, 4.1, 0.22, 0.08);
-    card.rotateX(0.18);
-    card.rotateY((k * Math.PI) / 3 + 0.4);
-    card.translate(0, 5.4, 0);
-    parts.push(card);
-  }
-
-  return mergeSimpleGeometries(parts);
-}
-
-/** Multi-part tapered tree trunk with forked upper scaffold limbs (bottom anchored at y = 0). */
-function createMapleTrunkGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const main = new THREE.CylinderGeometry(0.15, 0.44, 6.4, 7);
-  main.translate(0, 3.2, 0);
-  parts.push(main);
-
-  // Subtle root flare skirt buried firmly into the bank slope
-  const flare = new THREE.CylinderGeometry(0.42, 0.68, 1.3, 7);
-  flare.translate(0, 0.55, 0);
-  parts.push(flare);
-
-  // Three diverging scaffold limbs rising into the maple canopy
-  for (let k = 0; k < 3; k++) {
-    const yaw = (k * Math.PI * 2) / 3 + 0.35;
-    const limb = new THREE.CylinderGeometry(0.065, 0.14, 3.1, 5);
-    limb.translate(0, 1.55, 0);
-    limb.rotateZ(0.48 + (k % 2) * 0.1);
-    limb.rotateY(yaw);
-    limb.translate(0, 3.45 + (k % 2) * 0.25, 0);
-    parts.push(limb);
-  }
-
-  return mergeSimpleGeometries(parts);
-}
-
-/** Tall tapered white spruce trunk with flared root base (bottom anchored at y = 0). */
-function createSpruceTrunkGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const shaft = new THREE.CylinderGeometry(0.06, 0.38, 10.6, 7);
-  shaft.translate(0, 5.3, 0);
-  parts.push(shaft);
-
-  const flare = new THREE.CylinderGeometry(0.36, 0.56, 1.2, 7);
-  flare.translate(0, 0.5, 0);
-  parts.push(flare);
-
-  return mergeSimpleGeometries(parts);
-}
-
 type BoulderStyle = 'granite' | 'shale' | 'erratic';
 
 /**
@@ -425,9 +312,10 @@ type BoulderStyle = 'granite' | 'shale' | 'erratic';
 function createSculptedBoulderGeometry(
   seed: number,
   style: BoulderStyle = 'granite',
-  flattenY = 0.68
+  flattenY = 0.68,
+  detail = 3
 ): THREE.BufferGeometry {
-  const baseGeo = new THREE.IcosahedronGeometry(0.95, 3);
+  const baseGeo = new THREE.IcosahedronGeometry(0.95, detail);
   const pos = baseGeo.getAttribute('position') as THREE.BufferAttribute;
   const v = new THREE.Vector3();
   const dir = new THREE.Vector3();
@@ -718,6 +606,31 @@ function createBoardwalkDeckTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Running-bond brick, one tile covering 3 m. */
+function createBrickTexture(): THREE.CanvasTexture {
+  const n = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = n;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#a79c8f';
+  ctx.fillRect(0, 0, n, n);
+  const rng = createSeededRng(0.37);
+  const rows = 32;
+  const cols = 12;
+  for (let r = 0; r < rows; r++) {
+    for (let c = -1; c <= cols; c++) {
+      const v = 150 + rng() * 95;
+      ctx.fillStyle = `rgb(${v}, ${v * (0.88 + rng() * 0.1)}, ${v * (0.84 + rng() * 0.1)})`;
+      ctx.fillRect(((c + (r % 2) * 0.5) * n) / cols + 1.5, (r * n) / rows + 1.5, n / cols - 3, n / rows - 3);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 /** Creates a pitched gable roof prism (ExtrudeGeometry) running along Z. */
 function createPitchedRoofGeometry(width: number, height: number, length: number): THREE.BufferGeometry {
   const shape = new THREE.Shape();
@@ -818,6 +731,21 @@ export class Environment {
   private ospreys: OspreyEntry[] = [];
 
   // Shared reusable geometries for deterministic shoreline rebuilds
+  private readonly reflection = new PlanarReflection();
+  private reflectionFrame = 0;
+  /** Small or submerged shoreline detail that would only cost time in the reflection. */
+  private reflectionSkips: THREE.Object3D[] = [];
+  /** The reflection re-renders every n frames, at this fraction of screen size. */
+  public reflectionQuality = { every: 1, scale: 0.5 };
+  private riverMap!: THREE.DataTexture;
+  private shadeMap!: THREE.DataTexture;
+  private treeShade: { x: number; z: number; r: number; h: number }[] = [];
+  private birchTrunkGeo!: THREE.BufferGeometry;
+  private birchTrunkMat!: THREE.MeshStandardMaterial;
+  private birchCrownGeo!: THREE.BufferGeometry;
+  private bushGeo!: THREE.BufferGeometry;
+  private reedGeo!: THREE.BufferGeometry;
+  private reedMat!: THREE.ShaderMaterial;
   private spruceTrunkGeo!: THREE.BufferGeometry;
   private spruceCrownGeo!: THREE.BufferGeometry;
   private mapleTrunkGeo!: THREE.BufferGeometry;
@@ -936,6 +864,8 @@ export class Environment {
     this.fillLight.position.set(16, -4, -18);
     this.scene.add(this.fillLight);
 
+    initWaterOptics();
+    this.initRiverMaps();
     this.initSharedAssets();
     this.buildSkyDome();
     this.buildWaterSurface();
@@ -948,6 +878,9 @@ export class Environment {
     this.buildFrederictonLighthouse();
     this.buildNavigationBuoys();
     this.buildRiverOspreys();
+    this.buildDistantRidges();
+
+    for (const g of [this.bridgeGroup, this.cathedralGroup, this.lighthouseGroup]) mergeStatic(g);
 
     this.group.add(this.structureGroup);
     this.group.add(this.bridgeGroup);
@@ -1001,11 +934,14 @@ export class Environment {
           uniform float uSwayScale;
           varying vec2 vUv;
           varying vec3 vWorldPos;
+          attribute float aOcc;
           varying vec3 vWorldNormal;
           varying vec3 vTint;
+          varying float vOcc;
 
           void main() {
             vUv = uv;
+            vOcc = aOcc;
             #ifdef USE_INSTANCING_COLOR
               vTint = instanceColor;
             #else
@@ -1016,7 +952,7 @@ export class Environment {
             vec4 instOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
             float phase = instOrigin.x * 0.21 + instOrigin.z * 0.17;
             // Anchor card bottoms to trunk while tips flutter smoothly in river breeze
-            float swayWeight = pow(clamp(uv.y, 0.0, 1.0), 1.45) * clamp((pos.y - 1.2) * 0.18, 0.2, 1.2);
+            float swayWeight = aOcc * clamp(pos.y * 0.16, 0.0, 1.2);
             float gust = sin(uTime * 1.15 + phase) + 0.45 * sin(uTime * 2.4 + phase * 1.9 + pos.x * 0.5);
             pos.x += gust * 0.16 * uSwayScale * swayWeight;
             pos.z += cos(uTime * 0.92 + phase * 1.3) * 0.09 * uSwayScale * swayWeight;
@@ -1042,9 +978,15 @@ export class Environment {
           varying vec3 vWorldPos;
           varying vec3 vWorldNormal;
           varying vec3 vTint;
+          varying float vOcc;
 
           void main() {
             vec4 tex = texture2D(uMap, vUv);
+            // Mipmaps thin out cut-outs; boost coverage with distance so crowns stay full
+            vec2 dx = dFdx(vUv) * 512.0;
+            vec2 dy = dFdy(vUv) * 512.0;
+            float lod = max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy)) + 1e-6));
+            tex.a *= 1.0 + lod * 0.2;
             if (tex.a < uAlphaTest) discard;
 
             vec3 albedo = tex.rgb * vTint;
@@ -1052,19 +994,21 @@ export class Environment {
             float alphaEdge = smoothstep(uAlphaTest, min(0.95, uAlphaTest + 0.45), tex.a);
             albedo *= mix(uEdgeDarken, 1.0, alphaEdge);
 
+            // Normals describe the crown's volume, so both faces of a card share them
             vec3 N = normalize(vWorldNormal);
-            if (!gl_FrontFacing) N = -N;
             vec3 L = normalize(uSunDir);
             vec3 V = normalize(cameraPosition - vWorldPos);
 
-            // Soft wrap diffuse + warm backlit leaf translucency
-            float wrapDiff = max((dot(N, L) + 0.55) / 1.55, 0.0);
-            float backlit = pow(max(dot(-V, L), 0.0), 3.0) * (0.28 + 0.45 * vUv.y);
+            float occ = vOcc * vOcc;
+            float wrapDiff = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
+            wrapDiff *= wrapDiff;
+            // Sun glowing through thin outer leaves when looking toward it
+            float through = pow(clamp(dot(-V, normalize(L + N * 0.25)), 0.0, 1.0), 3.0) * occ;
             vec3 hemi = mix(uHemiGround, uHemiSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-            // Gentle crown height occlusion so undersides stay deeper and upper tips catch sun
-            float crownAO = mix(0.62, 1.12, smoothstep(0.05, 0.9, vUv.y));
 
-            vec3 lit = albedo * crownAO * (hemi * 0.62 + uSunColor * (wrapDiff * 0.72 + backlit * 0.34));
+            vec3 lit = albedo * hemi * mix(0.36, 1.3, occ);
+            lit += albedo * uSunColor * wrapDiff * mix(0.25, 1.75, occ);
+            lit += albedo * albedo * uSunColor * through * 3.2;
 
             float camDist = length(cameraPosition - vWorldPos);
             float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
@@ -1093,24 +1037,68 @@ export class Environment {
       metalness: 0.02,
     });
 
-    this.spruceTrunkGeo = createSpruceTrunkGeometry();
-    this.spruceCrownGeo = createSpruceCrownGeometry();
-    this.mapleTrunkGeo = createMapleTrunkGeometry();
-    this.mapleCrownGeo = createMapleCrownGeometry();
+    this.birchTrunkMat = new THREE.MeshStandardMaterial({
+      normalMap: barkTree.normalMap,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      color: '#cfc9ba',
+      roughness: 0.85,
+    });
 
-    this.spruceFoliageMat = makeFoliageMat(getSpruceCutout(), 0.35, 0.72, 0.72);
-    this.mapleFoliageMat = makeFoliageMat(getMapleCutout(), 0.35, 1.25, 0.8);
+    this.spruceTrunkGeo = createTrunk(10.6, 0.27, 0.05, 0, 0, 0);
+    this.spruceCrownGeo = createConiferCrown(11, 11.4, 1.5, 3.1);
+    this.mapleTrunkGeo = createTrunk(6.6, 0.32, 0.12, 6, 2.9, 2.9);
+    this.mapleCrownGeo = createBroadleafCrown(
+      5,
+      [
+        { x: 0, y: 7.5, z: 0, r: 2.7 },
+        { x: 1.9, y: 5.8, z: 0.7, r: 2.1 },
+        { x: -1.7, y: 5.9, z: 1.2, r: 2.1 },
+        { x: 0.1, y: 5.6, z: -2.0, r: 2.1 },
+      ],
+      34,
+      1.95
+    );
+    this.birchTrunkGeo = createTrunk(8.4, 0.17, 0.05, 4, 3.6, 1.7);
+    this.birchCrownGeo = createBroadleafCrown(
+      23,
+      [
+        { x: 0, y: 8.1, z: 0, r: 1.5 },
+        { x: 0.4, y: 6.4, z: 0.3, r: 1.75 },
+        { x: -0.4, y: 4.7, z: -0.2, r: 1.5 },
+      ],
+      22,
+      1.35
+    );
+    this.bushGeo = createBroadleafCrown(
+      77,
+      [
+        { x: 0, y: 0.8, z: 0, r: 1.05 },
+        { x: 0.95, y: 0.6, z: 0.25, r: 0.8 },
+        { x: -0.85, y: 0.6, z: -0.2, r: 0.85 },
+      ],
+      16,
+      0.95
+    );
+    this.reedGeo = createReedClump(314);
+
+    this.spruceFoliageMat = makeFoliageMat(getSpruceCutout(), 0.35, 0.5, 0.8);
+    this.mapleFoliageMat = makeFoliageMat(getLeafMassCutout(), 0.42, 0.9, 0.85);
+    const blank = new THREE.DataTexture(new Uint8Array([225, 225, 225, 255]), 1, 1);
+    blank.colorSpace = THREE.SRGBColorSpace;
+    blank.needsUpdate = true;
+    this.reedMat = makeFoliageMat(blank, 0.1, 1.6, 1);
 
     // Shared photorealistic fractured granite/shale river boulder PBR texture + normal map
     const boulderPBR = getRiverBoulderPBR(1.8, 1.8);
 
     // Riprap shoreline granite boulders
-    this.riprapGeo = createSculptedBoulderGeometry(4.1, 'granite', 0.64);
+    this.riprapGeo = createSculptedBoulderGeometry(4.1, 'granite', 0.64, 2);
     this.riprapMat = new THREE.MeshStandardMaterial({
       map: boulderPBR.map,
       normalMap: boulderPBR.normalMap,
       normalScale: new THREE.Vector2(1.25, 1.25),
       vertexColors: true,
+      color: new THREE.Color(1.6, 1.55, 1.45),
       roughness: 0.84,
       metalness: 0.05,
     });
@@ -1124,6 +1112,7 @@ export class Environment {
       normalMap: boulderPBR.normalMap,
       normalScale: new THREE.Vector2(1.45, 1.45),
       vertexColors: true,
+      color: new THREE.Color(3.4, 3.2, 2.85),
       roughness: 0.56,
       metalness: 0.08,
     });
@@ -1134,7 +1123,7 @@ export class Environment {
       map: barkLog.map,
       normalMap: barkLog.normalMap,
       normalScale: new THREE.Vector2(1.25, 1.25),
-      color: '#827057',
+      color: new THREE.Color(0.85, 0.68, 0.48),
       roughness: 0.95,
       metalness: 0.03,
     });
@@ -1152,6 +1141,7 @@ export class Environment {
         uFogColor: this.weedUniforms.uFogColor,
         uFogDensity: this.weedUniforms.uFogDensity,
         uUnderwaterMode: this.weedUniforms.uUnderwaterMode,
+        ...waterOptics,
       },
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
@@ -1194,7 +1184,7 @@ export class Environment {
         varying vec2 vUv;
         varying vec3 vWorldPos;
         varying float vTip;
-
+${WATER_OPTICS_GLSL}
         void main() {
           vec4 tex = texture2D(uMap, vUv);
           if (vUv.x < 0.02 || vUv.x > 0.98 || vUv.y > 0.98 || tex.a < 0.38) discard;
@@ -1211,8 +1201,8 @@ export class Environment {
           float rootAO = mix(0.45, 1.15, smoothstep(0.0, 0.85, vTip));
 
           vec3 sunlit = mix(vec3(0.42, 0.72, 0.56), uSunColor * vec3(0.76, 1.0, 0.88), 0.52);
-          col = col * rootAO * sunlit * (0.48 + att * 0.65 * shimmer * (0.65 + uUnderwaterMode * 0.45));
-          col = mix(uWaterTint * 0.45, col, clamp(att * 0.78 + 0.22, 0.0, 1.0));
+          col = 1.7 * col * rootAO * sunlit * (0.48 + att * 0.65 * shimmer * (0.65 + uUnderwaterMode * 0.45));
+          col = riverOptics(col, tex.rgb, vWorldPos, vec3(0.0, 1.0, 0.0));
 
           float camDist = length(cameraPosition - vWorldPos);
           float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
@@ -1225,7 +1215,7 @@ export class Environment {
   }
 
   private buildSkyDome(): void {
-    const geo = new THREE.SphereGeometry(280, 40, 24);
+    const geo = new THREE.SphereGeometry(280, 48, 32);
     this.skyUniforms = {
       uTopColor: { value: this.weatherSpec.skyTop.clone() },
       uHorizonColor: { value: this.weatherSpec.skyHorizon.clone() },
@@ -1234,6 +1224,7 @@ export class Environment {
       uSunColor: { value: this.weatherSpec.sunColor.clone() },
       uCloudTint: { value: this.weatherSpec.cloudTint.clone() },
       uCloudOpacity: { value: this.weatherSpec.cloudOpacity },
+      uFogColor: { value: this.weatherSpec.fogColor.clone() },
       uTime: { value: 0 },
     };
 
@@ -1241,80 +1232,8 @@ export class Environment {
       uniforms: this.skyUniforms,
       side: THREE.BackSide,
       depthWrite: false,
-      vertexShader: /* glsl */ `
-        varying vec3 vWorldDir;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uTopColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uBottomColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uCloudTint;
-        uniform float uCloudOpacity;
-        uniform float uTime;
-        varying vec3 vWorldDir;
-
-        float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-        }
-
-        float noise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          float a = hash(i);
-          float b = hash(i + vec2(1.0, 0.0));
-          float c = hash(i + vec2(0.0, 1.0));
-          float d = hash(i + vec2(1.0, 1.0));
-          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-        }
-
-        float fbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          for (int i = 0; i < 4; i++) {
-            v += a * noise(p);
-            p *= 2.04;
-            a *= 0.5;
-          }
-          return v;
-        }
-
-        void main() {
-          vec3 dir = normalize(vWorldDir);
-          float h = dir.y;
-          vec3 sky;
-          if (h >= 0.0) {
-            sky = mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.52));
-          } else {
-            sky = mix(uHorizonColor, uBottomColor, clamp(-h * 3.5, 0.0, 1.0));
-          }
-
-          // Mie solar glow & crisp sun disc
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          sky += uSunColor * pow(sunDot, 7.0) * 0.32;
-          sky += uSunColor * pow(sunDot, 64.0) * 0.55;
-          float disc = smoothstep(0.9985, 0.9994, sunDot);
-          sky = mix(sky, vec3(1.0, 0.98, 0.92) * 1.4, disc);
-
-          // Soft drifting Atlantic clouds
-          if (h > 0.025) {
-            vec2 uv = dir.xz / (h + 0.22) * 1.35 + vec2(uTime * 0.008, uTime * 0.002);
-            float c = fbm(uv);
-            float cloudMask = smoothstep(0.46, 0.78, c) * smoothstep(0.025, 0.22, h);
-            vec3 litCloud = mix(uCloudTint * 0.84, uSunColor * 1.08, pow(sunDot, 4.0) * 0.5);
-            sky = mix(sky, litCloud, cloudMask * uCloudOpacity);
-          }
-
-          gl_FragColor = vec4(sky, 1.0);
-        }
-      `,
+      vertexShader: SKY_VERTEX,
+      fragmentShader: SKY_FRAGMENT,
     });
 
     this.skyMesh = new THREE.Mesh(geo, mat);
@@ -1322,8 +1241,15 @@ export class Environment {
   }
 
   private buildWaterSurface(): void {
-    const geo = new THREE.PlaneGeometry(520, 420, 160, 130);
+    const geo = new THREE.PlaneGeometry(2, 2, 130, 120);
     geo.rotateX(-Math.PI / 2);
+    // Pack vertices around the boat so splashes and swell stay smooth up close
+    const wp = geo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < wp.count; i++) {
+      const u = wp.getX(i);
+      const v = wp.getZ(i);
+      wp.setXYZ(i, Math.sign(u) * (0.2 * Math.abs(u) + 0.8 * Math.abs(u) ** 3) * 265, 0, Math.sign(v) * (0.2 * Math.abs(v) + 0.8 * Math.abs(v) ** 3) * 265 + 12);
+    }
 
     this.waterUniforms = {
       uTime: { value: 0 },
@@ -1337,6 +1263,14 @@ export class Environment {
       uUnderwaterFogColor: { value: new THREE.Color(this.currentSpot.underwaterFogHex) },
       uFogColor: { value: this.weatherSpec.fogColor.clone() },
       uFogDensity: { value: this.weatherSpec.fogDensity },
+      uReflection: { value: this.reflection.target.texture },
+      uReflectMatrix: { value: this.reflection.matrix },
+      uWaterNormal: { value: getWaterNormalTexture() },
+      uCaustics: waterOptics.uCaustics,
+      uRiverMap: { value: this.riverMap },
+      uMapRect: { value: new THREE.Vector4(MAP_RECT.x, MAP_RECT.z, MAP_RECT.w, MAP_RECT.d) },
+      uRipple: { value: 0.2 },
+      uSunStrength: { value: 1 },
       uSplashes: { value: this.splashSlots },
       uFishBoil: { value: this.fishBoilVec },
       uLineWakePos: { value: new THREE.Vector2(0, 0) },
@@ -1347,6 +1281,7 @@ export class Environment {
     const mat = new THREE.ShaderMaterial({
       uniforms: this.waterUniforms,
       transparent: true,
+      premultipliedAlpha: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
@@ -1355,6 +1290,8 @@ export class Environment {
         uniform vec4 uSplashes[4];
         uniform vec4 uFishBoil;
         varying vec3 vWorldPos;
+        uniform mat4 uReflectMatrix;
+        varying vec4 vReflect;
         varying vec3 vNormal;
 
         float wave(vec2 p, float t) {
@@ -1395,6 +1332,7 @@ export class Environment {
 
           pos.y += h;
           vec4 wp = modelMatrix * vec4(pos, 1.0);
+          vReflect = uReflectMatrix * vec4(wp.x, 0.0, wp.z, 1.0);
           vWorldPos = wp.xyz;
 
           // Analytic normal including active splashes and fish boils
@@ -1422,6 +1360,14 @@ export class Environment {
         uniform vec4 uFishBoil;
         uniform vec2 uLineWakePos;
         uniform vec2 uLineWakeDir;
+        uniform sampler2D uReflection;
+        uniform sampler2D uWaterNormal;
+        uniform sampler2D uCaustics;
+        uniform sampler2D uRiverMap;
+        uniform vec4 uMapRect;
+        uniform float uRipple;
+        uniform float uSunStrength;
+        varying vec4 vReflect;
         uniform float uLineWakeIntensity;
         varying vec3 vWorldPos;
         varying vec3 vNormal;
@@ -1437,11 +1383,7 @@ export class Environment {
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec2 p = vWorldPos.xz;
 
-          // Fine animated normal perturbation for sparkling river surface
-          float e = 0.12;
           float r0 = rippleNoise(p * 0.65);
-          float rx = rippleNoise((p + vec2(e, 0.0)) * 0.65) - r0;
-          float rz = rippleNoise((p + vec2(0.0, e)) * 0.65) - r0;
 
           // Multi-splash expanding concentric foam rings
           float splashFoam = 0.0;
@@ -1504,69 +1446,100 @@ export class Environment {
             }
           }
 
-          vec3 N = normalize(vNormal + vec3(-rx * 0.55 - splashGrad.x * 0.28, 0.0, -rz * 0.55 - splashGrad.y * 0.28));
+          // --- Surface normal: four drifting scales of baked river ripple, with calm slicks ---
+          vec2 flow = vec2(1.0, 0.18) * uTime * (0.35 + uCurrentSpeed * 0.65);
+          vec4 broad = texture2D(uWaterNormal, p * 0.0071 + flow * 0.0012);
+          float gust = smoothstep(0.38, 0.66, broad.r * 0.6 + texture2D(uWaterNormal, p * 0.0023 - flow * 0.0007).g * 0.4);
+          vec2 n1 = texture2D(uWaterNormal, p * 0.031 + flow * 0.013).xy * 2.0 - 1.0;
+          vec2 n2 = texture2D(uWaterNormal, mat2(0.83, -0.56, 0.56, 0.83) * p * 0.083 + flow * vec2(0.031, -0.022)).xy * 2.0 - 1.0;
+          vec2 n3 = texture2D(uWaterNormal, mat2(0.52, 0.85, -0.85, 0.52) * p * 0.29 - flow * vec2(0.055, 0.041)).xy * 2.0 - 1.0;
+          float camDist = length(cameraPosition - vWorldPos);
+          vec2 rip = n1 * 0.55 + n2 * 0.62 + n3 * 0.42 * exp(-camDist * 0.035);
+          rip *= mix(0.32, 1.0, gust) * uRipple;
+          vec3 N = normalize(vec3(vNormal.xz * 1.1 + rip - splashGrad * 0.28, 1.0).xzy);
 
-          // Subtle wake ring around the Lowe 165 Stinger hull
-          vec2 boatCoord = vec2(p.x / 3.2, p.y / 1.45);
-          float bDist = length(boatCoord);
-          float hullFoam = smoothstep(0.92, 1.0, bDist) * (1.0 - smoothstep(1.0, 1.28, bDist));
-          hullFoam *= 0.38 + 0.18 * sin(bDist * 22.0 - uTime * 3.4);
+          // --- Riverbed under this point: depth drives the shoreline ---
+          float bedY = texture2D(uRiverMap, (p - uMapRect.xy) / uMapRect.zw).r;
+          float depth = max(0.0, vWorldPos.y - bedY);
+          float inMap = step(abs(p.x), 255.0);
 
-          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.36 + hullFoam * 0.18, 0.0, 0.95);
+          // Contact foam hugging the real hull footprint (blunt bow at +Z)
+          vec2 hb = abs(p - vec2(0.0, -0.55)) - vec2(0.9 - 0.5 * smoothstep(0.0, 1.5, p.y), 1.95);
+          float hullD = length(max(hb, 0.0)) + min(max(hb.x, hb.y), 0.0);
+          float lace = texture2D(uWaterNormal, p * 0.55 + flow * 0.08).r * texture2D(uWaterNormal, p * 0.93 - flow * 0.05).g * 2.6;
+          float hullFoam = (1.0 - smoothstep(0.0, 0.20, abs(hullD - 0.03))) * smoothstep(0.5, 0.95, lace);
+
+          float lap = sin(uTime * 0.8 + p.x * 0.35 + broad.g * 9.0) * 0.06;
+          float shoreFoam = (1.0 - smoothstep(0.02, 0.34 + lap, depth)) * smoothstep(0.38, 0.8, lace + 0.12) * inMap;
+
+          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.36 + hullFoam * 0.4 + shoreFoam * 0.6, 0.0, 0.95);
+          vec3 L = normalize(uSunDir);
 
           if (gl_FrontFacing) {
-            // ABOVE WATER: Fresnel sky reflection + solar glitter path + amber-emerald depth
-            float cosTheta = max(dot(N, V), 0.0);
-            float fresnel = pow(1.0 - cosTheta, 3.6);
-            fresnel = clamp(0.12 + fresnel * 0.84, 0.0, 0.96);
+            float cosV = clamp(dot(N, V), 0.02, 1.0);
+            float fresnel = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+            // Rough water never reaches a perfect mirror at grazing angles
+            fresnel *= mix(1.0, 0.80, gust * smoothstep(6.0, 60.0, camDist));
 
-            vec3 R = reflect(-V, N);
-            vec3 skyRefl = mix(uSkyHorizon, uSkyTop, clamp(R.y * 1.6, 0.0, 1.0));
-            float sunRefl = max(dot(R, normalize(uSunDir)), 0.0);
-            skyRefl += uSunColor * pow(sunRefl, 12.0) * 0.38;
+            // Planar reflection, smeared vertically the way ripples stretch it
+            vec2 ruv = vReflect.xy / vReflect.w;
+            vec2 bend = vec2(N.x * 0.11, N.z * 0.10) * (0.35 + 0.65 * exp(-camDist * 0.012));
+            float smear = 0.010 + 0.022 * gust;
+            vec3 refl = texture2D(uReflection, clamp(ruv + bend, 0.002, 0.998)).rgb * 0.46;
+            refl += texture2D(uReflection, clamp(ruv + bend * 1.35 + vec2(0.0, smear), 0.002, 0.998)).rgb * 0.30;
+            refl += texture2D(uReflection, clamp(ruv + bend * 0.7 - vec2(0.0, smear), 0.002, 0.998)).rgb * 0.24;
+            refl = min(refl, vec3(1.6));
 
-            vec3 waterCol = mix(uShallowColor, uDeepColor, clamp(minSplashDist * 0.01 + (1.0 - cosTheta) * 0.5, 0.0, 1.0));
-            vec3 color = mix(waterCol, skyRefl, fresnel);
+            // Light scattered back out of the river itself
+            vec3 body = mix(uShallowColor, uDeepColor, smoothstep(0.3, 5.0, depth));
+            float crest = clamp(vWorldPos.y * 5.0 + 0.4 + rip.x * 0.8, 0.0, 1.0);
+            body *= 0.75 + 0.55 * max(L.y, 0.15);
+            body += uShallowColor * uSunColor * crest * pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 3.0) * 0.55;
 
-            // Crisp solar glitter sparkles
-            float spec = pow(sunRefl, 160.0) * 1.85 + pow(sunRefl, 32.0) * 0.35;
-            color += uSunColor * spec;
+            // Sun glitter: sharp glints close by, a broad shimmering path further out
+            vec3 Ns = normalize(vec3(N.x * 1.25, N.y, N.z * 1.25));
+            float rs = max(dot(reflect(-V, Ns), L), 0.0);
+            float tight = mix(1400.0, 260.0, smoothstep(4.0, 90.0, camDist));
+            float glint = pow(rs, tight) * mix(16.0, 5.0, smoothstep(4.0, 90.0, camDist)) + pow(rs, 42.0) * 0.16;
+            vec3 spec = uSunColor * glint * uSunStrength;
 
-            // Subtle shoreline foam near riprap riverbanks, splashes, boils, & line V-wake
-            float shoreFoam = smoothstep(78.0, 86.0, p.y) + smoothstep(-44.0, -52.0, p.y);
-            color = mix(color, vec3(0.92, 0.96, 0.98), clamp(totalFoam + shoreFoam * 0.24, 0.0, 0.92));
+            // Shallow water shows the bed; deep water carries its own colour
+            float bodyA = mix(1.0, 0.10 + 0.42 * smoothstep(0.2, 3.5, depth), inMap);
+            float alpha = fresnel + (1.0 - fresnel) * bodyA;
+            vec3 color = refl * fresnel + body * (1.0 - fresnel) * bodyA + spec;
 
-            // Atmospheric fog match
-            float camDist = length(cameraPosition - vWorldPos);
+            vec3 foamCol = (uSunColor * (0.28 + 0.5 * max(L.y, 0.0)) + uSkyHorizon * 0.42) * 0.95;
+            // Break foam into bubbles and lace; only the densest cores go solid
+            float bub = texture2D(uWaterNormal, p * 1.7 + flow * 0.03).r * texture2D(uWaterNormal, p.yx * 2.3 - flow * 0.02).g * 2.4 + lace * 0.35;
+            float fa = smoothstep(1.32 - totalFoam * 0.95, 1.78 - totalFoam * 0.8, bub) * smoothstep(0.02, 0.3, totalFoam) * 0.88;
+            color = mix(color, foamCol, fa);
+            alpha = mix(alpha, 1.0, fa);
+
             float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
-            color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
-            float alpha = clamp(0.76 + fresnel * 0.2 + totalFoam * 0.22 + hullFoam * 0.05, 0.72, 0.98);
-            gl_FragColor = vec4(color, alpha);
+            vec3 haze = uFogColor + uSunColor * 0.12 * pow(clamp(dot(-V, L), 0.0, 1.0), 4.0);
+            color = mix(color, haze, fogFactor);
+            alpha = mix(alpha, 1.0, fogFactor);
+            gl_FragColor = vec4(max(color, 0.0), clamp(alpha, 0.0, 1.0));
           } else {
-            // BELOW WATER: Authentic Snell's Window looking up through the river surface
-            vec3 Nb = -N;
-            float cosTheta = max(dot(Nb, V), 0.0);
-            // Critical angle ~48.6 deg -> cos(48.6) ≈ 0.66
-            float snellWindow = smoothstep(0.54, 0.76, cosTheta);
+            // From below: the sky squeezed into Snell's window, a mirror of the river outside it
+            vec3 Nb = normalize(vec3(-N.x * 1.3, -N.y, -N.z * 1.3));
+            float cosV = clamp(dot(Nb, V), 0.0, 1.0);
+            vec3 T = refract(-V, Nb, 1.333);
+            float open = step(0.0001, dot(T, T));
+            float kT = clamp(T.y, 0.0, 1.0);
+            float F = mix(1.0, 0.02 + 0.98 * pow(1.0 - kT, 5.0), open);
 
-            vec3 skyAbove = mix(uSkyHorizon * 1.15, uSkyTop * 1.25, clamp(cosTheta, 0.0, 1.0));
-            float sunUp = max(dot(-V, normalize(uSunDir)), 0.0);
-            skyAbove += uSunColor * pow(sunUp, 14.0) * 0.95;
+            vec3 skyAbove = mix(uSkyHorizon, uSkyTop, pow(kT, 0.7)) * 1.05;
+            float sunUp = clamp(dot(normalize(T + vec3(0.0, 0.0001, 0.0)), L), 0.0, 1.0);
+            skyAbove += uSunColor * (pow(sunUp, 220.0) * 9.0 + pow(sunUp, 12.0) * 0.55);
 
-            // Total internal reflection outside Snell's window (silvery teal underside)
-            vec3 tirColor = mix(uDeepColor * 1.2, uShallowColor * 1.65, 0.45 + 0.35 * sin(r0 * 1.6));
-            tirColor += vec3(0.18, 0.32, 0.34) * pow(1.0 - cosTheta, 1.8);
-
-            vec3 color = mix(tirColor, skyAbove, snellWindow);
+            float web = min(texture2D(uCaustics, p * 0.19 + flow * 0.03).r, texture2D(uCaustics, p.yx * 0.23 - flow * 0.022).r);
+            vec3 mirror = mix(uUnderwaterFogColor * 0.8, uShallowColor * 1.25, 0.30 + 0.45 * rip.y) + uShallowColor * web * 1.6;
+            vec3 color = mix(skyAbove * vec3(0.80, 0.98, 0.94), max(mirror, 0.0), clamp(F, 0.0, 1.0));
             color += vec3(0.78, 0.94, 0.96) * clamp(splashFoam + boilFoam * 0.7 + lineWakeFoam * 0.28, 0.0, 1.0) * 0.85;
 
-            // Seamless underwater fog blend matching exact underwater background color
-            float camDist = length(cameraPosition - vWorldPos);
-            float fogFactor = 1.0 - exp(-pow(camDist * 0.048, 2.0));
-            color = mix(color, uUnderwaterFogColor, clamp(fogFactor, 0.0, 1.0));
-
-            gl_FragColor = vec4(color, mix(0.99, 0.68, snellWindow * (1.0 - fogFactor)));
+            float fogFactor = 1.0 - exp(-pow(camDist * 0.044, 2.0));
+            gl_FragColor = vec4(mix(color, uUnderwaterFogColor, clamp(fogFactor, 0.0, 1.0)), 1.0);
           }
         }
       `,
@@ -1578,14 +1551,21 @@ export class Environment {
   }
 
   private buildRiverbed(): void {
-    const geo = new THREE.PlaneGeometry(340, 240, 140, 110);
+    const geo = new THREE.PlaneGeometry(2, 2, 160, 130);
     geo.rotateX(-Math.PI / 2);
+    const bp = geo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < bp.count; i++) {
+      const u = bp.getX(i);
+      bp.setXYZ(i, Math.sign(u) * (0.5 * Math.abs(u) + 0.5 * u * u) * MAP_RECT.w * 0.5, 0, bp.getZ(i) * MAP_RECT.d * 0.5);
+    }
 
     const riverbedPBR = getRiverbedPBR(18);
     this.riverbedUniforms = {
       uMap: { value: riverbedPBR.map },
       uNormalMap: { value: riverbedPBR.normalMap },
-      uRepeat: { value: 18.0 },
+      uShadeMap: { value: this.shadeMap },
+      uWaterNormal: { value: getWaterNormalTexture() },
+      ...waterOptics,
       uTime: { value: 0 },
       uSunColor: { value: this.weatherSpec.sunColor.clone() },
       uSunDir: { value: this.weatherSpec.sunDir.clone() },
@@ -1598,13 +1578,12 @@ export class Environment {
     const mat = new THREE.ShaderMaterial({
       uniforms: this.riverbedUniforms,
       vertexShader: /* glsl */ `
-        uniform float uRepeat;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         varying vec2 vUv;
         void main() {
-          vUv = uv * uRepeat;
           vec4 wp = modelMatrix * vec4(position, 1.0);
+          vUv = wp.xz / vec2(15.0, 13.3);
           vWorldPos = wp.xyz;
           vWorldNormal = normalize(mat3(modelMatrix) * normal);
           gl_Position = projectionMatrix * viewMatrix * wp;
@@ -1624,14 +1603,9 @@ export class Environment {
         varying vec3 vWorldNormal;
         varying vec2 vUv;
 
-        // Multi-octave Voronoi-like sunlit river caustic pattern
-        float caustic(vec2 p, float t) {
-          float c1 = abs(sin(p.x * 0.95 + t * 1.15 + sin(p.y * 0.8 - t * 0.7)));
-          float c2 = abs(sin(p.y * 1.18 - t * 0.92 + cos(p.x * 0.92 + t * 0.82)));
-          float c3 = abs(sin((p.x + p.y) * 0.78 + t * 1.35));
-          return pow(1.0 - min(c1, min(c2, c3)), 4.2);
-        }
-
+        uniform sampler2D uShadeMap;
+        uniform sampler2D uWaterNormal;
+${WATER_OPTICS_GLSL}
         void main() {
           // Dual-scale sampling eliminates obvious tile repetition across the wide Wolastoq riverbed
           vec2 uvMacro = vUv * 0.34 + vec2(0.19, 0.43);
@@ -1666,14 +1640,15 @@ export class Environment {
           float gravelBlend = smoothstep(-0.15, 0.85, h);
           float grassBlend = smoothstep(0.95 + patchNoise * 0.45, 2.75, h) * (1.0 - slope * 0.55);
 
-          vec3 dryGravel = mix(albedo * 1.12, vec3(0.45, 0.42, 0.36), 0.38);
-          vec3 mossyGrass = mix(
-            vec3(0.16, 0.25, 0.11),
-            vec3(0.27, 0.33, 0.14),
-            0.35 + 0.65 * sin(vWorldPos.x * 0.21) * cos(vWorldPos.z * 0.24) * 0.5 + 0.5
-          );
-          // Hints of warm autumn duff/moss along the Fredericton bank
-          mossyGrass = mix(mossyGrass, vec3(0.32, 0.28, 0.15), smoothstep(0.68, 0.96, patchNoise) * 0.32);
+          vec3 dryGravel = mix(albedo * 0.8, vec3(0.24, 0.215, 0.175), 0.5);
+          // Meadow colour broken up at several scales so no tiling reads across the bank
+          vec3 g1 = texture2D(uWaterNormal, vWorldPos.xz * 0.21).rgb;
+          vec3 g2 = texture2D(uWaterNormal, vWorldPos.zx * 0.037 + 0.3).rgb;
+          vec3 g3 = texture2D(uWaterNormal, vWorldPos.xz * 0.93).rgb;
+          float gv = g1.r * 0.45 + g2.g * 0.65 + g3.r * 0.35 - 0.25;
+          vec3 mossyGrass = mix(vec3(0.055, 0.085, 0.022), vec3(0.17, 0.20, 0.055), clamp(gv, 0.0, 1.0));
+          mossyGrass = mix(mossyGrass, vec3(0.24, 0.17, 0.065), smoothstep(0.52, 0.72, g2.r) * 0.55);
+          mossyGrass *= 0.72 + 0.56 * g3.g;
 
           albedo = mix(albedo * pebbleAO, dryGravel, gravelBlend);
           albedo = mix(albedo, mossyGrass, grassBlend);
@@ -1681,36 +1656,22 @@ export class Environment {
           albedo *= 1.0 - wetBand * 0.3;
 
           vec3 litN = normalize(mix(N, baseN, grassBlend * 0.78));
-          float ndl = max(dot(litN, L), 0.0);
+          float shade = texture2D(uShadeMap, (vWorldPos.xz - vec2(-260.0, -130.0)) / vec2(520.0, 260.0)).r;
+          float ndl = max(dot(litN, L), 0.0) * shade;
           float depth = max(0.0, -h);
 
-          vec3 lit = albedo * (0.38 + ndl * 0.88) * mix(vec3(1.0), uSunColor, 0.42);
+          vec3 lit = albedo * ((0.30 + 0.12 * shade) + ndl * 1.15 * mix(vec3(1.0), uSunColor, 0.7));
 
           // Crisp wet granite specular highlights on shallow submerged pebbles & shoreline stones
-          float wetFactor = clamp(1.0 - grassBlend, 0.0, 1.0) * (0.4 + 0.6 * smoothstep(4.5, 0.2, depth));
-          float spec = pow(max(dot(litN, H), 0.0), 46.0) * 0.42 * wetFactor;
+          float wetFactor = clamp(1.0 - grassBlend, 0.0, 1.0) * (0.4 + 0.6 * (1.0 - smoothstep(0.2, 4.5, depth)));
+          float spec = pow(max(dot(litN, H), 0.0), 46.0) * 0.42 * wetFactor * shade;
           lit += uSunColor * spec;
 
-          // Underwater depth attenuation + organic rotated multi-octave animated caustics
-          lit *= mix(1.0, 0.72, uUnderwaterMode);
+          // Absorption, scattering and caustics below the surface
           float camDist = length(cameraPosition - vWorldPos);
           float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
-          float fogVis = clamp(1.0 - fogFactor, 0.0, 1.0);
 
-          if (depth > 0.01) {
-            float att = exp(-depth * 0.145);
-            vec2 cCoord = vWorldPos.xz * 0.44;
-            mat2 rot1 = mat2(0.89, -0.45, 0.45, 0.89);
-            mat2 rot2 = mat2(0.75, 0.66, -0.66, 0.75);
-            float cVal = caustic(cCoord + vec2(uTime * 0.22, -uTime * 0.08), uTime);
-            cVal += 0.56 * caustic((rot1 * cCoord) * 1.48 - vec2(uTime * 0.16, uTime * 0.12), uTime * 1.15);
-            cVal += 0.34 * caustic((rot2 * cCoord) * 2.28 + vec2(-uTime * 0.1, uTime * 0.19), uTime * 0.84);
-            float normalCatch = 0.55 + 0.82 * max(dot(litN, vec3(0.18, 0.96, 0.18)), 0.0);
-            vec3 causticLight = uSunColor * cVal * 0.42 * normalCatch * att * fogVis * (0.55 + uUnderwaterMode * 0.65);
-
-            lit = mix(uWaterTint * 0.5, lit, att * 0.84 + 0.16);
-            lit += causticLight * vec3(0.76, 1.0, 0.93);
-          }
+          lit = riverOptics(lit, albedo, vWorldPos, litN);
 
           lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
@@ -1757,8 +1718,8 @@ export class Environment {
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         void main() {
-          float horiz = pow(sin(vUv.x * 3.14159), 2.4);
-          float vert = smoothstep(1.0, 0.72, vUv.y) * smoothstep(0.0, 0.28, vUv.y);
+          float horiz = pow(clamp(sin(vUv.x * 3.14159), 0.0, 1.0), 2.4);
+          float vert = (1.0 - smoothstep(0.62, 1.0, vUv.y)) * smoothstep(0.0, 0.45, vUv.y);
           float shimmer = 0.65 + 0.35 * sin(vUv.x * 16.0 + uTime * 1.4) * cos(uTime * 0.7 + vUv.y * 4.0);
           vec3 V = normalize(cameraPosition - vWorldPos);
           float angleFade = pow(abs(dot(normalize(vWorldNormal), V)), 1.4);
@@ -1781,6 +1742,8 @@ export class Environment {
       plane.rotation.y = (i * 0.73) % Math.PI;
       this.godRaysGroup.add(plane);
     }
+    // Drawn after the water's underside, which would otherwise slice their tops off
+    for (const c of this.godRaysGroup.children) c.renderOrder = 3;
     this.godRaysGroup.visible = false;
   }
 
@@ -1923,13 +1886,39 @@ export class Environment {
     return tex;
   }
 
+  /** Burst of fine droplets and mist, dense at the middle and ragged at the edge. */
+  private createSprayTexture(): THREE.CanvasTexture {
+    const n = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = n;
+    const ctx = canvas.getContext('2d')!;
+    const mist = ctx.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n * 0.46);
+    mist.addColorStop(0, 'rgba(255,255,255,0.42)');
+    mist.addColorStop(0.5, 'rgba(255,255,255,0.14)');
+    mist.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, 0, n, n);
+    for (let i = 0; i < 900; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.pow(Math.random(), 0.8) * n * 0.48;
+      const s = 0.5 + Math.random() * Math.random() * 3.4;
+      ctx.fillStyle = `rgba(255,255,255,${(1 - r / (n * 0.5)) * (0.3 + Math.random() * 0.7)})`;
+      ctx.beginPath();
+      ctx.ellipse(n / 2 + Math.cos(a) * r, n / 2 + Math.sin(a) * r, s * 1.5, s * 0.7, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   private buildSurfaceFx(): void {
     // Soft radial foam plume texture + crisper sunlit water droplet texture
-    this.surfaceFxTex = this.createSoftRadialTexture(0.72, 0.42, 0.14);
+    this.surfaceFxTex = this.createSprayTexture();
     this.dropletTex = this.createSoftRadialTexture(0.98, 0.34, 0);
 
-    // 140 ballistic sunlit splash droplets (gravity vy -= 12.2 * dt)
-    const dropletCount = 140;
+    // Fine ballistic spray (gravity vy -= 12.2 * dt)
+    const dropletCount = 520;
     const dPos = new Float32Array(dropletCount * 3);
     this.dropletVelocities = new Float32Array(dropletCount * 3);
     this.dropletAges = new Float32Array(dropletCount);
@@ -1944,7 +1933,7 @@ export class Environment {
     const dMat = new THREE.PointsMaterial({
       color: '#f4fbff',
       map: this.dropletTex,
-      size: 0.16,
+      size: 0.042,
       alphaTest: 0.04,
       transparent: true,
       opacity: 0.92,
@@ -1998,7 +1987,7 @@ export class Environment {
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * spreadXZ;
       const spd = speedMin + Math.random() * (speedMax - speedMin);
-      const horiz = spd * (0.35 + Math.random() * 0.52);
+      const horiz = spd * (0.12 + Math.random() * 0.62);
       pos.setXYZ(i, x + Math.cos(angle) * r, y, z + Math.sin(angle) * r);
       this.dropletVelocities[i * 3] = Math.cos(angle) * horiz + this.currentSpot.currentSpeed * 0.15;
       this.dropletVelocities[i * 3 + 1] = spd * (0.72 + Math.random() * 0.45) * upBias;
@@ -2021,6 +2010,7 @@ export class Environment {
     plume.vx = Math.cos(angle) * (0.2 + amp * 0.25) + this.currentSpot.currentSpeed * 0.32;
     plume.vz = Math.sin(angle) * (0.2 + amp * 0.25);
     plume.sprite.scale.set(plume.startScale, plume.startScale * 0.68, 1);
+    plume.sprite.material.rotation = Math.random() * Math.PI * 2;
     plume.sprite.visible = true;
   }
 
@@ -2030,7 +2020,7 @@ export class Environment {
     slot.set(x, z, 0.0, clampedAmp);
 
     // Ballistic sunlit water droplets erupting upward from the entry/breach
-    const dropletCount = Math.round(18 + clampedAmp * 26);
+    const dropletCount = Math.round(60 + clampedAmp * 95);
     this.spawnSplashDroplets(
       x,
       0.08,
@@ -2473,9 +2463,10 @@ export class Environment {
       metalness: 0.04,
     });
     const slate = new THREE.MeshStandardMaterial({
-      color: '#2c3a44',
-      roughness: 0.62,
-      metalness: 0.14,
+      color: '#39434a',
+      roughness: 0.94,
+      metalness: 0,
+      envMapIntensity: 0.5,
     });
     const copper = new THREE.MeshStandardMaterial({
       color: '#4c7c6a',
@@ -2630,7 +2621,8 @@ export class Environment {
     this.cathedralGroup.add(crossBar);
 
     // Flanking historic Fredericton waterfront brick buildings with pitched roofs & warm windows
-    const brickPalette = ['#7d4639', '#6e3d32', '#8c5342', '#734a3c', '#854e3c'];
+    const brickPalette = ['#b9705c', '#a8604f', '#c27a62', '#a86f5c', '#bd745a'];
+    const brick = createBrickTexture();
     const winStripMat = new THREE.MeshStandardMaterial({
       color: '#2d261f',
       emissive: new THREE.Color('#d89c4c'),
@@ -2648,11 +2640,15 @@ export class Environment {
     ];
     blocks.forEach((b, idx) => {
       const bm = new THREE.MeshStandardMaterial({
+        map: brick,
         color: brickPalette[idx % brickPalette.length],
         roughness: 0.88,
       });
       // Deep base so flanking buildings always ground cleanly into sloped bank
-      const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h + 8, b.d), bm);
+      const bodyGeo = new THREE.BoxGeometry(b.w, b.h + 8, b.d);
+      const buv = bodyGeo.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < buv.count; i++) buv.setXY(i, (buv.getX(i) * b.w) / 3, (buv.getY(i) * (b.h + 8)) / 3);
+      const body = new THREE.Mesh(bodyGeo, bm);
       body.position.set(b.x, b.h * 0.5 - 4.0, b.z);
       this.cathedralGroup.add(body);
 
@@ -2935,6 +2931,73 @@ export class Environment {
    * Rebuilds Acadian forest shorelines (white spruce + early-autumn sugar maples with Nano Banana
    * alpha-cutout crowns & GLSL wind sway) plus shoreline granite riprap rocks aligned to the active spot.
    */
+  private initRiverMaps(): void {
+    this.riverMap = new THREE.DataTexture(new Uint16Array(256 * 256), 256, 256, THREE.RedFormat, THREE.HalfFloatType);
+    this.shadeMap = new THREE.DataTexture(new Uint8Array(1024 * 512).fill(255), 1024, 512, THREE.RedFormat);
+    for (const m of [this.riverMap, this.shadeMap]) {
+      m.minFilter = THREE.LinearFilter;
+      m.magFilter = THREE.LinearFilter;
+      m.needsUpdate = true;
+    }
+  }
+
+  /** Bed elevation lookup, so the water shader knows its depth at every pixel. */
+  private bakeRiverMap(): void {
+    const d = this.riverMap.image.data as unknown as Uint16Array;
+    for (let j = 0; j < 256; j++) {
+      const z = MAP_RECT.z + ((j + 0.5) / 256) * MAP_RECT.d;
+      for (let i = 0; i < 256; i++) {
+        const x = MAP_RECT.x + ((i + 0.5) / 256) * MAP_RECT.w;
+        d[j * 256 + i] = THREE.DataUtils.toHalfFloat(getRiverbedHeight(x, z, this.currentSpot.id));
+      }
+    }
+    this.riverMap.needsUpdate = true;
+  }
+
+  /** Soft shadows and ground occlusion under every tree, thrown away from the sun. */
+  private bakeTreeShade(): void {
+    const W = 1024;
+    const H = 512;
+    const d = this.shadeMap.image.data as unknown as Uint8Array;
+    d.fill(255);
+    const L = this.weatherSpec.sunDir;
+    const reach = 1 / Math.max(0.3, L.y);
+    const flat = Math.hypot(L.x, L.z) || 1;
+    const dx = -L.x / flat;
+    const dz = -L.z / flat;
+    const splat = (cx: number, cz: number, rx: number, stretch: number, dark: number): void => {
+      const R = rx * stretch;
+      const i0 = Math.max(0, Math.floor(((cx - R - MAP_RECT.x) / MAP_RECT.w) * W));
+      const i1 = Math.min(W - 1, Math.ceil(((cx + R - MAP_RECT.x) / MAP_RECT.w) * W));
+      const j0 = Math.max(0, Math.floor(((cz - R - MAP_RECT.z) / MAP_RECT.d) * H));
+      const j1 = Math.min(H - 1, Math.ceil(((cz + R - MAP_RECT.z) / MAP_RECT.d) * H));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const px = MAP_RECT.x + ((i + 0.5) / W) * MAP_RECT.w - cx;
+          const pz = MAP_RECT.z + ((j + 0.5) / H) * MAP_RECT.d - cz;
+          const along = (px * dx + pz * dz) / stretch;
+          const across = px * -dz + pz * dx;
+          const q = (along * along + across * across) / (rx * rx);
+          if (q < 1) d[j * W + i] *= 1 - dark * (1 - q) ** 0.7;
+        }
+      }
+    };
+    for (const t of this.treeShade) {
+      const off = t.h * Math.min(2.4, reach * flat);
+      splat(t.x + dx * off, t.z + dz * off, t.r, Math.min(2, 1 + reach * 0.25), 0.62);
+      splat(t.x, t.z, t.r * 0.6, 1, 0.4);
+    }
+    this.shadeMap.needsUpdate = true;
+  }
+
+  private buildDistantRidges(): void {
+    const ridges = new THREE.Mesh(
+      createDistantRidges(),
+      new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
+    );
+    this.group.add(ridges);
+  }
+
   private rebuildShorelines(): void {
     while (this.shoreGroup.children.length > 0) {
       this.shoreGroup.remove(this.shoreGroup.children[0]);
@@ -2943,27 +3006,21 @@ export class Environment {
     const spot = this.currentSpot;
     const rng = createSeededRng(spot.depthSeed + 11.7);
 
-    const spruceMax = 140;
-    const mapleMax = 108;
+    const spruceMax = 210;
+    const mapleMax = 170;
     const spruceTrunks = new THREE.InstancedMesh(this.spruceTrunkGeo, this.spruceTrunkMat, spruceMax);
     const spruceCrowns = new THREE.InstancedMesh(this.spruceCrownGeo, this.spruceFoliageMat, spruceMax);
     const mapleTrunks = new THREE.InstancedMesh(this.mapleTrunkGeo, this.mapleTrunkMat, mapleMax);
     const mapleCrowns = new THREE.InstancedMesh(this.mapleCrownGeo, this.mapleFoliageMat, mapleMax);
+    this.treeShade.length = 0;
 
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
 
     // Subtle instance tint variations preserving natural Nano Banana foliage colors
-    const sprucePalette = ['#d8e6d2', '#bfd4be', '#a6c4a9', '#c8dcbf', '#9db8a2', '#d2e2cc'];
-    const maplePalette = [
-      '#ffffff', // natural green/amber/crimson spray
-      '#d5e8b6', // deep late-summer green
-      '#edf0ba', // warm sunlit gold-green
-      '#ffe4aa', // golden amber
-      '#ffcca2', // rich copper-orange
-      '#f8b7a2', // hints of scarlet crimson
-      '#dde6c4', // woodland olive green
-    ];
+    const sprucePalette = ['#f2fff0', '#d8ecd2', '#c4dcc4', '#e6f4d6', '#b8d2bc', '#eaf6e0'];
+    // Mid-October in Fredericton: mostly turned, with late greens mixed through
+    const maplePalette = ['#e0733a', '#cf5236', '#e99a44', '#edc052', '#b84634', '#a3ad55', '#8a9e50', '#e2863c', '#d6ac4a', '#93a452'];
 
     const cathX = spot.cathedralOffsetX;
     const cathZ = spot.cathedralOffsetZ;
@@ -2983,8 +3040,8 @@ export class Environment {
     let si = 0;
     for (let attempt = 0; attempt < spruceMax * 5 && si < spruceMax; attempt++) {
       const farSide = rng() > 0.28;
-      const x = (rng() - 0.5) * 284;
-      const z = farSide ? 82 + rng() * 56 : -46 - rng() * 48;
+      const x = (rng() - 0.5) * 470;
+      const z = farSide ? 82 + rng() * 42 : -46 - rng() * 50;
       const rawY = getRiverbedHeight(x, z, spot.id);
       if (rawY < 0.75) continue;
       if (!isClearSightline(x, z)) continue;
@@ -3001,6 +3058,7 @@ export class Environment {
       dummy.updateMatrix();
       spruceTrunks.setMatrixAt(si, dummy.matrix);
       spruceCrowns.setMatrixAt(si, dummy.matrix);
+      this.treeShade.push({ x, z, r: 2.6 * scale, h: 5.5 * scale });
 
       color.set(sprucePalette[Math.floor(rng() * sprucePalette.length)]);
       spruceCrowns.setColorAt(si, color);
@@ -3015,7 +3073,7 @@ export class Environment {
     let mi = 0;
     for (let attempt = 0; attempt < mapleMax * 5 && mi < mapleMax; attempt++) {
       const farSide = rng() > 0.3;
-      const x = (rng() - 0.5) * 276;
+      const x = (rng() - 0.5) * 450;
       const z = farSide ? 80 + rng() * 46 : -45 - rng() * 42;
       const rawY = getRiverbedHeight(x, z, spot.id);
       if (rawY < 0.65) continue;
@@ -3033,6 +3091,7 @@ export class Environment {
       dummy.updateMatrix();
       mapleTrunks.setMatrixAt(mi, dummy.matrix);
       mapleCrowns.setMatrixAt(mi, dummy.matrix);
+      this.treeShade.push({ x, z, r: 3.9 * scale, h: 6 * scale });
 
       color.set(maplePalette[Math.floor(rng() * maplePalette.length)]);
       mapleCrowns.setColorAt(mi, color);
@@ -3044,21 +3103,92 @@ export class Environment {
     mapleCrowns.instanceMatrix.needsUpdate = true;
     if (mapleCrowns.instanceColor) mapleCrowns.instanceColor.needsUpdate = true;
 
+    // White birches with thinner, golden crowns, in small stands
+    const birchMax = 64;
+    const birchTrunks = new THREE.InstancedMesh(this.birchTrunkGeo, this.birchTrunkMat, birchMax);
+    const birchCrowns = new THREE.InstancedMesh(this.birchCrownGeo, this.mapleFoliageMat, birchMax);
+    const birchPalette = ['#f2d04a', '#e8bc3c', '#d9c856', '#c8c258'];
+    let bi = 0;
+    for (let attempt = 0; attempt < birchMax * 4 && bi < birchMax; attempt++) {
+      const farSide = rng() > 0.25;
+      const gx = (rng() - 0.5) * 380;
+      const gz = farSide ? 80 + rng() * 26 : -46 - rng() * 24;
+      const n = 1 + Math.floor(rng() * 4);
+      for (let k = 0; k < n && bi < birchMax; k++) {
+        const x = gx + (rng() - 0.5) * 6;
+        const z = gz + (rng() - 0.5) * 5;
+        const y = getRiverbedHeight(x, z, spot.id);
+        if (y < 0.7 || !isClearSightline(x, z)) continue;
+        const s = 0.75 + rng() * 0.6;
+        dummy.position.set(x, y - 0.4, z);
+        dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+        dummy.scale.set(s, s * (0.95 + rng() * 0.2), s);
+        dummy.updateMatrix();
+        birchTrunks.setMatrixAt(bi, dummy.matrix);
+        birchCrowns.setMatrixAt(bi, dummy.matrix);
+        birchCrowns.setColorAt(bi, color.set(birchPalette[Math.floor(rng() * birchPalette.length)]));
+        this.treeShade.push({ x, z, r: 2 * s, h: 6 * s });
+        bi++;
+      }
+    }
+    birchTrunks.count = bi;
+    birchCrowns.count = bi;
+
+    // Alder and dogwood thickets, then reeds standing in the margin itself
+    const bushMax = 260;
+    const bushes = new THREE.InstancedMesh(this.bushGeo, this.mapleFoliageMat, bushMax);
+    const bushPalette = ['#7f9440', '#97a24a', '#6f8a3e', '#b58a3a', '#a8502c', '#8f9c48'];
+    const reedMax = 900;
+    const reeds = new THREE.InstancedMesh(this.reedGeo, this.reedMat, reedMax);
+    const reedPalette = ['#5f6d30', '#77713a', '#8a6f38', '#4e6129', '#8f7b45'];
+    let ui = 0;
+    let ei = 0;
+    for (let i = 0; i < bushMax + reedMax; i++) {
+      const isBush = i < bushMax;
+      const farSide = rng() > 0.3;
+      const x = (rng() - 0.5) * (isBush ? 400 : 330);
+      // Reeds gather into beds rather than an even fringe
+      if (!isBush && Math.sin(x * 0.11 + spot.depthSeed * 3) + Math.sin(x * 0.37) * 0.6 < -0.1) continue;
+      const edge = farSide
+        ? findBankZ(x, isBush ? 1.0 : -0.25, 62, 0.5, 60, spot.id)
+        : findBankZ(x, isBush ? 1.0 : -0.25, -30, -0.5, 60, spot.id);
+      const z = edge + (farSide ? 1 : -1) * rng() * (isBush ? 13 : 1.9);
+      const y = getRiverbedHeight(x, z, spot.id);
+      if (y < (isBush ? 0.6 : -0.6) || y > (isBush ? 9 : 0.7)) continue;
+      if (Math.hypot(x - lhX, z - lhZ) < 6) continue;
+      const s = isBush ? 0.7 + rng() * 1.1 : 0.8 + rng() * 0.75;
+      dummy.position.set(x, y - (isBush ? 0.25 : 0.1), z);
+      dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+      dummy.scale.set(s * (0.9 + rng() * 0.4), s, s * (0.9 + rng() * 0.4));
+      dummy.updateMatrix();
+      if (isBush) {
+        bushes.setMatrixAt(ui, dummy.matrix);
+        bushes.setColorAt(ui++, color.set(bushPalette[Math.floor(rng() * bushPalette.length)]));
+        this.treeShade.push({ x, z, r: 1.5 * s, h: 0.8 * s });
+      } else {
+        reeds.setMatrixAt(ei, dummy.matrix);
+        reeds.setColorAt(ei++, color.set(reedPalette[Math.floor(rng() * reedPalette.length)]));
+      }
+    }
+    bushes.count = ui;
+    reeds.count = ei;
+
     // Shoreline granite riprap rocks lining both banks along the waterline
-    const riprapCount = 150;
+    const riprapCount = 320;
     const riprap = new THREE.InstancedMesh(this.riprapGeo, this.riprapMat, riprapCount);
     let ri = 0;
     for (let i = 0; i < riprapCount; i++) {
       const farSide = i < riprapCount * 0.65;
-      const x = (rng() - 0.5) * 235;
+      const x = (rng() - 0.5) * 380;
       const waterZ = farSide
         ? findBankZ(x, 0.1, 76, 0.5, 36, spot.id)
         : findBankZ(x, 0.1, -44, -0.5, 36, spot.id);
       const z = waterZ + (rng() - 0.5) * 3.8;
       const y = getRiverbedHeight(x, z, spot.id);
-      const sx = 0.65 + rng() * 1.45;
-      const sy = 0.45 + rng() * 0.85;
-      const sz = 0.6 + rng() * 1.3;
+      const size = 0.35 + Math.pow(rng(), 2.2) * 1.3;
+      const sx = size * (0.8 + rng() * 0.7);
+      const sy = size * (0.6 + rng() * 0.5);
+      const sz = size * (0.8 + rng() * 0.6);
       dummy.position.set(x, y + sy * 0.12 - 0.15, z);
       dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
       dummy.scale.set(sx, sy, sz);
@@ -3074,7 +3204,19 @@ export class Environment {
     riprap.instanceMatrix.needsUpdate = true;
     if (riprap.instanceColor) riprap.instanceColor.needsUpdate = true;
 
-    this.shoreGroup.add(spruceTrunks, spruceCrowns, mapleTrunks, mapleCrowns, riprap);
+    this.shoreGroup.add(
+      spruceTrunks,
+      spruceCrowns,
+      mapleTrunks,
+      mapleCrowns,
+      birchTrunks,
+      birchCrowns,
+      bushes,
+      reeds,
+      riprap
+    );
+    this.reflectionSkips = [riprap, spruceTrunks];
+    this.bakeTreeShade();
   }
 
   private rebuildUnderwaterStructure(): void {
@@ -3294,16 +3436,20 @@ export class Environment {
     this.waterUniforms.uCurrentSpeed.value = this.currentSpot.currentSpeed;
     this.waterUniforms.uShallowColor.value.set(this.currentSpot.waterTintSurface);
     this.waterUniforms.uDeepColor.value.set(this.currentSpot.waterTintDeep);
-    this.waterUniforms.uUnderwaterFogColor.value.set(this.currentSpot.underwaterFogHex);
+    this.waterUniforms.uUnderwaterFogColor.value.set(this.currentSpot.underwaterFogHex).multiplyScalar(1.35);
     this.riverbedUniforms.uWaterTint.value.set(this.currentSpot.underwaterFogHex);
     this.weedUniforms.uCurrent.value = this.currentSpot.currentSpeed;
     this.weedUniforms.uWaterTint.value.set(this.currentSpot.underwaterFogHex);
 
-    this.underwaterFog.color.set(this.currentSpot.underwaterFogHex);
+    // Open water glows with scattered daylight, so the haze is lighter than the water's own tint
+    this.underwaterFog.color.set(this.currentSpot.underwaterFogHex).multiplyScalar(1.35);
     this.underwaterFog.density = this.currentSpot.underwaterFogDensity;
 
+    this.bakeRiverMap();
     this.rebuildUnderwaterStructure();
     this.rebuildShorelines();
+    waterOptics.uOptScatter.value.set(this.currentSpot.waterTintDeep).lerp(new THREE.Color(this.currentSpot.waterTintSurface), 0.3);
+    enableWaterOptics(this.group);
   }
 
   public applyWeather(preset: WeatherPreset): void {
@@ -3332,6 +3478,13 @@ export class Environment {
     this.waterUniforms.uSkyHorizon.value.copy(w.skyHorizon);
     this.waterUniforms.uFogColor.value.copy(w.fogColor);
     this.waterUniforms.uFogDensity.value = w.fogDensity;
+    const breeze = { dawn: 0.13, noon: 0.21, sunset: 0.15, mist: 0.085 };
+    this.waterUniforms.uRipple.value = breeze[preset];
+    this.waterUniforms.uSunStrength.value = preset === 'mist' ? 0.12 : 1;
+    this.skyUniforms.uFogColor.value.copy(w.fogColor);
+    waterOptics.uOptSunDir.value.copy(w.sunDir);
+    waterOptics.uOptSunColor.value.copy(w.sunColor).multiplyScalar(preset === 'mist' ? 0.35 : 0.85);
+    if (this.treeShade.length > 0) this.bakeTreeShade();
 
     this.riverbedUniforms.uSunColor.value.copy(w.sunColor);
     this.riverbedUniforms.uSunDir.value.copy(w.sunDir);
@@ -3373,56 +3526,66 @@ export class Environment {
    */
   private rebuildEnvironmentMap(): void {
     const envScene = new THREE.Scene();
-    const w = this.weatherSpec;
-    const domeGeo = new THREE.SphereGeometry(20, 16, 12);
-    const domeMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      uniforms: {
-        uTop: { value: w.skyTop },
-        uHoriz: { value: w.skyHorizon },
-        uBot: { value: new THREE.Color('#133034') },
-        uSunDir: { value: w.sunDir },
-        uSunCol: { value: w.sunColor },
-      },
-      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `
-        uniform vec3 uTop; uniform vec3 uHoriz; uniform vec3 uBot; uniform vec3 uSunDir; uniform vec3 uSunCol;
-        varying vec3 vDir;
-        void main() {
-          vec3 d = normalize(vDir);
-          vec3 c = d.y >= 0.0 ? mix(uHoriz, uTop, pow(d.y, 0.5)) : mix(uHoriz, uBot, clamp(-d.y * 2.5, 0.0, 1.0));
-          float s = max(dot(d, normalize(uSunDir)), 0.0);
-          c += uSunCol * (pow(s, 18.0) * 1.4 + pow(s, 120.0) * 3.0);
-          gl_FragColor = vec4(c, 1.0);
-        }
-      `,
-    });
-    const dome = new THREE.Mesh(domeGeo, domeMat);
-    envScene.add(dome);
+    const geo = new THREE.SphereGeometry(20, 32, 24);
+    envScene.add(new THREE.Mesh(geo, this.skyMesh.material as THREE.ShaderMaterial));
+    // Dark river below and a low tree line around, so metal and wet skin have something to reflect
+    const river = new THREE.Mesh(
+      new THREE.CircleGeometry(19, 32),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(this.currentSpot.waterTintSurface).multiplyScalar(0.8) })
+    );
+    river.rotation.x = -Math.PI / 2;
+    river.position.y = -1.2;
+    const banks = new THREE.Mesh(
+      new THREE.CylinderGeometry(18, 18, 3.4, 32, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#33402a').lerp(this.weatherSpec.fogColor, 0.25),
+        side: THREE.BackSide,
+      })
+    );
+    envScene.add(river, banks);
 
-    if (this.envRenderTarget) {
-      this.envRenderTarget.dispose();
-    }
-    this.envRenderTarget = this.pmrem.fromScene(envScene, 0.02);
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = this.pmrem.fromScene(envScene, 0.015);
     this.scene.environment = this.envRenderTarget.texture;
-    domeGeo.dispose();
-    domeMat.dispose();
+    for (const m of [river, banks]) {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    geo.dispose();
+  }
+
+  /** Call once per frame before the main render. */
+  public renderReflection(camera: THREE.PerspectiveCamera, alsoHide: THREE.Object3D[]): void {
+    const q = this.reflectionQuality;
+    if (!this.skyMesh.visible || this.reflectionFrame++ % q.every !== 0) return;
+    this.reflection.render(
+      this.renderer,
+      this.scene,
+      camera,
+      [this.waterMesh, this.structureGroup, this.bubblePoints, this.splashDroplets, ...this.reflectionSkips, ...alsoHide],
+      q.scale
+    );
+  }
+
+  public getSun(): { dir: THREE.Vector3; color: THREE.Color } {
+    return { dir: this.weatherSpec.sunDir, color: this.weatherSpec.sunColor };
   }
 
   public setUnderwaterState(submerged: boolean, blend = submerged ? 1 : 0): void {
     this.skyMesh.visible = !submerged;
+    waterOptics.uOptSubmerged.value = submerged ? 1 : 0;
     this.waterMesh.renderOrder = submerged ? 1 : 4;
     if (submerged) {
       this.scene.fog = this.underwaterFog;
       this.scene.background = this.underwaterFog.color;
       this.riverbedUniforms.uFogColor.value.copy(this.underwaterFog.color);
-      this.riverbedUniforms.uFogDensity.value = this.underwaterFog.density * 1.32;
+      this.riverbedUniforms.uFogDensity.value = this.underwaterFog.density;
       this.riverbedUniforms.uUnderwaterMode.value = 1.0;
       this.weedUniforms.uFogColor.value.copy(this.underwaterFog.color);
-      this.weedUniforms.uFogDensity.value = this.underwaterFog.density * 1.32;
+      this.weedUniforms.uFogDensity.value = this.underwaterFog.density;
       this.weedUniforms.uUnderwaterMode.value = 1.0;
       this.godRaysGroup.visible = true;
-      this.godRayUniforms.uOpacity.value = this.weatherSpec.godRayOpacity * blend * 0.65;
+      this.godRayUniforms.uOpacity.value = this.weatherSpec.godRayOpacity * blend * 0.6;
       this.siltPoints.visible = true;
     } else {
       this.scene.fog = this.surfaceFog;
@@ -3466,6 +3629,7 @@ export class Environment {
     this.skyUniforms.uTime.value = this.elapsedTime;
     this.waterUniforms.uTime.value = this.elapsedTime;
     this.riverbedUniforms.uTime.value = this.elapsedTime;
+    waterOptics.uOptTime.value = this.elapsedTime;
     this.weedUniforms.uTime.value = this.elapsedTime;
     this.foliageUniforms.uTime.value = this.elapsedTime;
     this.godRayUniforms.uTime.value = this.elapsedTime;
@@ -3587,7 +3751,7 @@ export class Environment {
       p.sprite.position.y = Math.max(0.06, p.sprite.position.y - dt * 0.14);
       p.sprite.scale.set(scale, scale * 0.68, 1);
       (p.sprite.material as THREE.SpriteMaterial).opacity =
-        Math.sin(Math.min(1, t * 4.5) * Math.PI * 0.5) * (1 - t) * 0.72;
+        Math.sin(Math.min(1, t * 4.5) * Math.PI * 0.5) * (1 - t) * 0.55;
     }
   }
 
@@ -3660,6 +3824,7 @@ export class Environment {
   }
 
   public dispose(): void {
+    this.reflection.dispose();
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
 

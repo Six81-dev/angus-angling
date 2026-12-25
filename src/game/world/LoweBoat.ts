@@ -1,7 +1,14 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { getMarineCarpetPBR } from '../utils/AssetTextures';
 import { createBoatDecalTexture } from '../utils/ProceduralTextures';
 import { getWaterWaveHeight } from './Environment';
+import { mergeStatic } from '../render/mergeStatic';
+
+/** Box with a small rolled edge. Real panels catch a highlight along their edges; razor-sharp boxes don't. */
+function softBox(w: number, h: number, d: number, radius = 0.01): THREE.BufferGeometry {
+  return new RoundedBoxGeometry(w, h, d, 1, Math.min(radius, Math.min(w, h, d) * 0.35));
+}
 
 interface BoatMaterials {
   redPaint: THREE.MeshPhysicalMaterial;
@@ -18,6 +25,7 @@ interface BoatMaterials {
   crimsonVinyl: THREE.MeshStandardMaterial;
   charcoalVinyl: THREE.MeshStandardMaterial;
   silverStripe: THREE.MeshStandardMaterial;
+  creamGel: THREE.MeshPhysicalMaterial;
 }
 
 interface HullStation {
@@ -33,12 +41,10 @@ interface HullStation {
 }
 
 /**
- * CAD-sculpted AAA Red Lowe 165 Stinger aluminum Mod-V bass boat (~5.0m long, 2.1m beam).
- * Bow points toward +Z (facing the fishing river & Bill Thorpe Walking Bridge).
- * Features a 18×18 multi-station lofted aluminum hull, candy apple red clearcoat topsides,
- * marine carpet PBR decks, sculpted starboard console with analog dials, contoured marine
- * bucket seats, lofted Mercury 60 ELPT FourStroke outboard, detailed Minn Kota trolling motor,
- * elevated angled bow Lowrance HDS-9 on RAM mount, and macro baitcaster rod with 8 Fuji guides.
+ * Red Lowe Stinger mod-V aluminum bass boat, modeled on the real one: blunt bow with the
+ * chine crease rising to the gunwale, cream starboard console, three seats abreast plus a
+ * raised rear chair, Mercury outboard and a bow-mount trolling motor.
+ * The bow points toward +Z, which puts starboard on -X.
  */
 export class LoweBoat {
   public readonly group = new THREE.Group();
@@ -77,6 +83,14 @@ export class LoweBoat {
   private rodSidePull = 0;
   private rodLift = 0;
 
+  private seatParts?: {
+    back: THREE.BufferGeometry;
+    cushion: THREE.BufferGeometry;
+    backMat: THREE.Material;
+    cushionMat: THREE.Material;
+    frameMat: THREE.Material;
+  };
+
   private readonly mats: BoatMaterials;
   private readonly stations: HullStation[];
 
@@ -91,9 +105,10 @@ export class LoweBoat {
     this.buildMercuryOutboard();
     this.buildCastingRod();
 
+    mergeStatic(this.hullGroup, [this.rodPivot, this.reelHandlePivot, this.propMesh, this.trollingProp]);
     this.group.add(this.hullGroup);
-    // Slight graceful resting draft at waterline
-    this.group.position.set(0, 0.06, 0);
+    // Sits about 0.2 m into the water, like the loaded boat does
+    this.group.position.set(0, -0.07, 0);
   }
 
   private createMaterials(): BoatMaterials {
@@ -104,9 +119,9 @@ export class LoweBoat {
     return {
       redPaint: new THREE.MeshPhysicalMaterial({
         color: '#bf111e',
-        metalness: 0.6,
-        roughness: 0.19,
-        clearcoat: 1.0,
+        metalness: 0.35,
+        roughness: 0.3,
+        clearcoat: 0.8,
         clearcoatRoughness: 0.11,
       }),
       redAccent: new THREE.MeshPhysicalMaterial({
@@ -179,6 +194,12 @@ export class LoweBoat {
         clearcoat: 0.18,
         clearcoatRoughness: 0.52,
       }),
+      creamGel: new THREE.MeshPhysicalMaterial({
+        color: '#cfcabd',
+        roughness: 0.42,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.3,
+      }),
       silverStripe: new THREE.MeshStandardMaterial({
         color: '#dde3ea',
         metalness: 0.88,
@@ -201,10 +222,10 @@ export class LoweBoat {
       const zBase = zStern + u * zLen;
       // Raked stem: sheer leads keel forward in the bow for classic aluminum bass boat silhouette
       const bowRake = Math.pow(Math.max(0, (u - 0.64) / 0.36), 2.0);
-      const zKeel = zBase - bowRake * 0.28;
+      const zKeel = zBase + bowRake * 0.05;
       const zSheer = zBase + (u < 0.04 ? (0.04 - u) * -0.55 : bowRake * 0.02);
 
-      // Planform beam profile (~2.12m full beam midship, gentle stern tuck, sharp bow entry)
+      // Planform beam profile (~2.12m full beam midship, gentle stern tuck, blunt mod-V nose)
       let hb: number;
       if (u < 0.08) {
         const s = u / 0.08;
@@ -213,27 +234,27 @@ export class LoweBoat {
         hb = 1.055;
       } else {
         const q = (u - 0.56) / 0.44;
-        hb = 1.055 * Math.pow(Math.max(0, 1 - Math.pow(q, 1.72)), 0.64);
-        hb = Math.max(0.012, hb);
+        hb = 1.055 - 0.64 * Math.pow(q, 1.9);
       }
 
       // Flared Mod-V topsides (more flare in forward entry to deflect spray)
-      const flare = u > 0.56 ? 0.04 + 0.085 * Math.sin(((u - 0.56) / 0.44) * Math.PI) : 0.042;
+      const flare = 0.042;
       const halfBeamSheer = Math.max(0.016, hb + flare * Math.min(1, hb / 0.35));
-      const halfBeamChine = Math.max(0.008, hb - 0.015);
-
-      // Deadrise sweeps from ~10 deg aft up to steep entry bow rake
-      const qKeel = Math.max(0, (u - 0.62) / 0.38);
-      const keelY = -0.19 + 0.77 * Math.pow(qKeel, 2.35);
-
-      const qChine = Math.max(0, (u - 0.60) / 0.4);
-      const chineY = -0.01 + 0.63 * Math.pow(qChine, 2.05);
-
       // Sweeping bass boat sheerline rising smoothly to bow peak
       const sheerY =
         0.55 +
         0.025 * Math.sin(Math.min(1, u / 0.6) * Math.PI * 0.5) +
         0.15 * Math.pow(Math.max(0, (u - 0.46) / 0.54), 1.85);
+
+      // The chine climbs to the gunwale two-thirds of the way forward, so ahead of the
+      // crease the bottom panel itself sweeps up to the deck
+      const qChine = THREE.MathUtils.clamp((u - 0.44) / 0.4, 0, 1);
+      const chineY = THREE.MathUtils.lerp(-0.01, sheerY - 0.075, Math.pow(qChine, 1.4));
+      const halfBeamChine = THREE.MathUtils.lerp(hb - 0.015, halfBeamSheer, qChine * qChine);
+
+      // Shallow V aft, sweeping up to a blunt nose
+      const qKeel = Math.max(0, (u - 0.5) / 0.5);
+      const keelY = -0.19 + (sheerY + 0.075) * Math.pow(qKeel, 2.2);
 
       return { u, zBase, zKeel, zSheer, halfBeamChine, halfBeamSheer, keelY, chineY, sheerY };
     });
@@ -398,7 +419,7 @@ export class LoweBoat {
 
     const lowerHullMesh = new THREE.Mesh(
       this.buildLoftedSurface(lowerOuterGrid, false),
-      this.mats.aluRaw
+      this.mats.redPaint
     );
     lowerHullMesh.castShadow = true;
     lowerHullMesh.receiveShadow = true;
@@ -435,13 +456,13 @@ export class LoweBoat {
     stbdInnerMesh.receiveShadow = true;
     this.hullGroup.add(stbdInnerMesh);
 
-    // Crisp aluminum keel strip & boot-stripe along both chines separating aluminum from red
+    // Welded seam along both chines
     for (const side of [-1, 1] as const) {
       const chinePts = this.stations.map((st) => this.sampleTopsidePoint(st, side, 0.04, -0.008));
       const chineCurve = new THREE.CatmullRomCurve3(chinePts);
       const chineTrim = new THREE.Mesh(
-        new THREE.TubeGeometry(chineCurve, 44, 0.011, 6, false),
-        this.mats.silverStripe
+        new THREE.TubeGeometry(chineCurve, 60, 0.008, 6, false),
+        this.mats.redPaint
       );
       this.hullGroup.add(chineTrim);
     }
@@ -463,7 +484,7 @@ export class LoweBoat {
       bevelSize: 0.012,
       bevelSegments: 2,
     });
-    const transomMesh = new THREE.Mesh(transomGeo, this.mats.aluRaw);
+    const transomMesh = new THREE.Mesh(transomGeo, this.mats.redPaint);
     transomMesh.position.set(0, 0, stern.zBase - 0.055);
     transomMesh.rotation.x = -0.08; // authentic outboard transom aft rake
     transomMesh.castShadow = true;
@@ -472,7 +493,7 @@ export class LoweBoat {
 
     // Red stern outer fascia panel above waterline flanking the motor pad
     const sternRedBand = new THREE.Mesh(
-      new THREE.BoxGeometry(stern.halfBeamSheer * 1.98, 0.28, 0.04),
+      softBox(stern.halfBeamSheer * 1.98, 0.28, 0.04),
       this.mats.redPaint
     );
     sternRedBand.position.set(0, 0.36, stern.zBase - 0.068);
@@ -481,11 +502,32 @@ export class LoweBoat {
 
     // Heavy black transom cap plate & tie-down U-bolts
     const transomCap = new THREE.Mesh(
-      new THREE.BoxGeometry(stern.halfBeamSheer * 2.01, 0.045, 0.14),
+      softBox(stern.halfBeamSheer * 2.01, 0.045, 0.14),
       this.mats.rubRail
     );
     transomCap.position.set(0, stern.sheerY + 0.005, stern.zBase - 0.015);
     this.hullGroup.add(transomCap);
+
+    // Flat nose plate closing the blunt bow
+    const nose = this.stations[this.stations.length - 1];
+    const noseRing = [
+      ...bottomCoords.map((s) => this.sampleBottomPoint(nose, s, 0)),
+      this.sampleTopsidePoint(nose, 1, 1, 0),
+      this.sampleTopsidePoint(nose, -1, 1, 0),
+    ];
+    const noseGeo = new THREE.BufferGeometry().setFromPoints(noseRing);
+    const noseIdx: number[] = [];
+    for (let i = 1; i < noseRing.length - 1; i++) noseIdx.push(0, i, i + 1);
+    noseGeo.setIndex(noseIdx);
+    noseGeo.computeVertexNormals();
+    this.hullGroup.add(new THREE.Mesh(noseGeo, this.mats.redPaint));
+
+    // Winch eye low on the stem
+    const stem = this.stations.reduce((a, b) => (Math.abs(b.u - 0.9) < Math.abs(a.u - 0.9) ? b : a));
+    const bowEye = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.009, 10, 24), this.mats.chrome);
+    bowEye.rotation.y = Math.PI / 2;
+    bowEye.position.set(0, stem.keelY - 0.03, stem.zKeel + 0.01);
+    this.hullGroup.add(bowEye);
 
     // Rolled gunwale cap & heavy black rubber rub-rail with stainless insert
     const sheerLoopPts: THREE.Vector3[] = [];
@@ -501,32 +543,25 @@ export class LoweBoat {
       this.mats.redPaint
     );
     this.hullGroup.add(gunwaleCap);
-    const outerRubPts: THREE.Vector3[] = [];
-    for (let i = 0; i < this.stations.length; i++) {
-      outerRubPts.push(this.sampleTopsidePoint(this.stations[i], -1, 1.0, -0.018));
+    // Black rub rail down each side only; the bow ahead of it is bare painted metal
+    for (const side of [-1, 1] as const) {
+      const pts = this.stations
+        .filter((st) => st.u <= 0.78)
+        .map((st) => {
+          const q = this.sampleTopsidePoint(st, side, 1.0, -0.02);
+          q.y -= 0.03;
+          return q;
+        });
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const rail = new THREE.Mesh(new THREE.TubeGeometry(curve, 60, 0.028, 12, false), this.mats.rubRail);
+      rail.castShadow = true;
+      this.hullGroup.add(rail);
+      for (const end of [pts[0], pts[pts.length - 1]]) {
+        const endCap = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), this.mats.rubRail);
+        endCap.position.copy(end);
+        this.hullGroup.add(endCap);
+      }
     }
-    for (let i = this.stations.length - 1; i >= 0; i--) {
-      outerRubPts.push(this.sampleTopsidePoint(this.stations[i], 1, 1.0, -0.018));
-    }
-    const rubCurve = new THREE.CatmullRomCurve3(outerRubPts, true);
-    const rubRailMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(rubCurve, 84, 0.034, 8, true),
-      this.mats.rubRail
-    );
-    rubRailMesh.castShadow = true;
-    this.hullGroup.add(rubRailMesh);
-
-    // Brushed stainless steel insert band nested along outer face of rub-rail
-    const insertPts = outerRubPts.map((p) => {
-      const len = Math.max(0.01, Math.hypot(p.x, p.z));
-      return new THREE.Vector3(p.x + (p.x / len) * 0.014, p.y, p.z + (p.z / len) * 0.012);
-    });
-    const insertCurve = new THREE.CatmullRomCurve3(insertPts, true);
-    const rubInsert = new THREE.Mesh(
-      new THREE.TubeGeometry(insertCurve, 84, 0.0085, 6, true),
-      this.mats.chrome
-    );
-    this.hullGroup.add(rubInsert);
 
     // Curved flush hull side decal plates following red topside hull curvature
     this.buildCurvedHullDecal(false);
@@ -538,33 +573,29 @@ export class LoweBoat {
 
   private buildCurvedHullDecal(isPort: boolean): void {
     const side: -1 | 1 = isPort ? -1 : 1;
-    // Pick smooth mid-to-forward hull station range where "LOWE STINGER 165" shines clearly
-    const decalStations = this.stations.filter((st) => st.u >= 0.08 && st.u <= 0.84);
+    // A constant-height band under the gunwale: stripes forward, LOWE badge near the stern
+    const decalStations = this.stations.filter((st) => st.u >= 0.05 && st.u <= 0.78);
     const grid: THREE.Vector3[][] = [];
     const uCoords: number[][] = [];
     const vCoords: number[][] = [];
-    const tValues = isPort ? [0.88, 0.52, 0.14] : [0.14, 0.52, 0.88];
-
+    const rows = [0, 0.25, 0.5, 0.75, 1];
     const zMin = decalStations[0].zBase;
     const zMax = decalStations[decalStations.length - 1].zBase;
-
     for (const st of decalStations) {
-      const rawFrac = (st.zBase - zMin) / Math.max(0.001, zMax - zMin);
-      // Starboard faces +X (viewer sees bow on LEFT -> uTex=0 at bow, 1 at stern).
-      // Port faces -X (viewer sees stern on LEFT -> uTex=0 at stern, 1 at bow).
-      const uTex = isPort ? rawFrac : 1 - rawFrac;
-      const rowPts: THREE.Vector3[] = [];
-      const rowU: number[] = [];
-      const rowV: number[] = [];
-      tValues.forEach((t, idx) => {
-        const p = this.sampleTopsidePoint(st, side, t, -0.009);
-        rowPts.push(p);
-        rowU.push(uTex);
-        rowV.push(isPort ? 1 - idx / 2 : idx / 2);
-      });
-      grid.push(rowPts);
-      uCoords.push(rowU);
-      vCoords.push(rowV);
+      const frac = (st.zBase - zMin) / (zMax - zMin);
+      const pts: THREE.Vector3[] = [];
+      const us: number[] = [];
+      const vs: number[] = [];
+      for (const r of isPort ? [...rows].reverse() : rows) {
+        const y = st.sheerY - 0.42 + r * 0.35;
+        const t = THREE.MathUtils.clamp((y - st.chineY) / (st.sheerY - st.chineY), 0.02, 0.98);
+        pts.push(this.sampleTopsidePoint(st, side, t, -0.006));
+        us.push(isPort ? frac : 1 - frac);
+        vs.push((THREE.MathUtils.lerp(st.chineY, st.sheerY, t) - st.sheerY + 0.42) / 0.35);
+      }
+      grid.push(pts);
+      uCoords.push(us);
+      vCoords.push(vs);
     }
 
     const decalGeo = this.buildLoftedSurface(grid, false, uCoords, vCoords);
@@ -584,7 +615,7 @@ export class LoweBoat {
   private buildSplashwell(): void {
     // Dropped aluminum self-bailing splashwell box centered at stern transom
     const wellFloor = new THREE.Mesh(
-      new THREE.BoxGeometry(1.12, 0.04, 0.44),
+      softBox(1.12, 0.04, 0.44),
       this.mats.aluAnodized
     );
     wellFloor.position.set(0, 0.34, -2.22);
@@ -593,7 +624,7 @@ export class LoweBoat {
 
     // Front bulkhead separating splashwell from rear casting deck
     const frontWall = new THREE.Mesh(
-      new THREE.BoxGeometry(1.12, 0.26, 0.045),
+      softBox(1.12, 0.26, 0.045),
       this.mats.aluAnodized
     );
     frontWall.position.set(0, 0.47, -2.02);
@@ -602,7 +633,7 @@ export class LoweBoat {
     // Side splashwell knees / walls
     for (const sx of [-0.56, 0.56]) {
       const knee = new THREE.Mesh(
-        new THREE.BoxGeometry(0.045, 0.26, 0.44),
+        softBox(0.045, 0.26, 0.44),
         this.mats.aluAnodized
       );
       knee.position.set(sx, 0.47, -2.22);
@@ -611,7 +642,7 @@ export class LoweBoat {
       // Painted rear corner gunwale pods flanking the splashwell
       const podW = 0.42;
       const pod = new THREE.Mesh(
-        new THREE.BoxGeometry(podW, 0.22, 0.4),
+        softBox(podW, 0.22, 0.4),
         this.mats.redPaint
       );
       pod.position.set(sx + (sx > 0 ? podW * 0.5 : -podW * 0.5), 0.48, -2.22);
@@ -659,17 +690,17 @@ export class LoweBoat {
     const bowSamples = 14;
     bowShape.moveTo(-this.innerHalfBeamAtZ(0.22), 0.22);
     for (let i = 0; i <= bowSamples; i++) {
-      const z = THREE.MathUtils.lerp(0.22, 2.48, i / bowSamples);
-      bowShape.lineTo(this.innerHalfBeamAtZ(z), z);
+      const z = THREE.MathUtils.lerp(0.22, 2.02, i / bowSamples);
+      bowShape.lineTo(this.innerHalfBeamAtZ(z) - 0.03, z);
     }
     for (let i = bowSamples; i >= 0; i--) {
-      const z = THREE.MathUtils.lerp(0.22, 2.48, i / bowSamples);
-      bowShape.lineTo(-this.innerHalfBeamAtZ(z), z);
+      const z = THREE.MathUtils.lerp(0.22, 2.02, i / bowSamples);
+      bowShape.lineTo(-this.innerHalfBeamAtZ(z) + 0.03, z);
     }
     bowShape.closePath();
 
     const bowDeckGeo = new THREE.ExtrudeGeometry(bowShape, {
-      depth: 0.36,
+      depth: 0.03, // thin deck: the hull narrows below it, so a deep slab would poke through the bow
       bevelEnabled: true,
       bevelThickness: 0.014,
       bevelSize: 0.012,
@@ -684,9 +715,18 @@ export class LoweBoat {
     bowDeck.castShadow = true;
     this.hullGroup.add(bowDeck);
 
+    // Carpeted riser closing the step down into the cockpit
+    const bowRiser = new THREE.Mesh(
+      softBox(this.innerHalfBeamAtZ(0.22) * 1.96, 0.35, 0.03),
+      this.mats.carpet
+    );
+    bowRiser.position.set(0, 0.42, 0.225);
+    bowRiser.receiveShadow = true;
+    this.hullGroup.add(bowRiser);
+
     // Molded aluminum bow step bulkhead edge trimming the transition into cockpit
     const bowLip = new THREE.Mesh(
-      new THREE.BoxGeometry(this.innerHalfBeamAtZ(0.22) * 1.98, 0.036, 0.04),
+      softBox(this.innerHalfBeamAtZ(0.22) * 1.98, 0.036, 0.04),
       this.mats.matteBlack
     );
     bowLip.position.set(0, 0.615, 0.21);
@@ -694,7 +734,7 @@ export class LoweBoat {
 
     // Small integrated step-up box with hinge leading from cockpit onto bow deck
     const stepBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.19, 0.26),
+      softBox(0.46, 0.19, 0.26),
       this.mats.carpet
     );
     stepBox.position.set(-0.04, 0.35, 0.08);
@@ -702,7 +742,7 @@ export class LoweBoat {
     stepBox.receiveShadow = true;
     this.hullGroup.add(stepBox);
     const stepTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.47, 0.02, 0.27),
+      softBox(0.47, 0.02, 0.27),
       this.mats.matteBlack
     );
     stepTrim.position.set(-0.04, 0.445, 0.08);
@@ -710,7 +750,7 @@ export class LoweBoat {
 
     // --- Cockpit Floor ---
     const cockpitFloor = new THREE.Mesh(
-      new THREE.BoxGeometry(1.94, 0.08, 1.56),
+      softBox(1.94, 0.08, 1.56),
       this.mats.carpet
     );
     cockpitFloor.position.set(0, 0.25, -0.54);
@@ -727,7 +767,7 @@ export class LoweBoat {
 
     // --- Rear Casting Deck (wraparound behind bucket seats, flanking splashwell) ---
     const rearDeck = new THREE.Mesh(
-      new THREE.BoxGeometry(1.94, 0.32, 0.78),
+      softBox(1.94, 0.32, 0.78),
       this.mats.carpet
     );
     rearDeck.position.set(0, 0.44, -1.65);
@@ -736,40 +776,33 @@ export class LoweBoat {
     this.hullGroup.add(rearDeck);
 
     const rearLip = new THREE.Mesh(
-      new THREE.BoxGeometry(1.94, 0.03, 0.035),
+      softBox(1.94, 0.03, 0.035),
       this.mats.matteBlack
     );
     rearLip.position.set(0, 0.598, -1.27);
     this.hullGroup.add(rearLip);
 
-    // --- Metallic Candy Apple Red Sculpted Bow Cap Plate ---
-    const capShape = new THREE.Shape();
-    capShape.moveTo(0, 2.66);
-    capShape.quadraticCurveTo(0.42, 2.52, 0.64, 2.16);
-    capShape.lineTo(0.32, 2.08);
-    capShape.lineTo(-0.32, 2.08);
-    capShape.lineTo(-0.64, 2.16);
-    capShape.quadraticCurveTo(-0.42, 2.52, 0, 2.66);
-    const capGeo = new THREE.ExtrudeGeometry(capShape, {
-      depth: 0.045,
-      bevelEnabled: true,
-      bevelThickness: 0.014,
-      bevelSize: 0.01,
-      bevelSegments: 2,
-    });
-    capGeo.rotateX(Math.PI / 2);
-    const bowCap = new THREE.Mesh(capGeo, this.mats.redPaint);
-    bowCap.position.y = 0.72;
-    bowCap.castShadow = true;
+    // --- Red bow cap following the sheer across the blunt nose ---
+    const capGrid: THREE.Vector3[][] = [];
+    for (let i = 0; i <= 10; i++) {
+      const z = THREE.MathUtils.lerp(1.98, 2.7, i / 10);
+      const half = this.innerHalfBeamAtZ(z) + 0.05;
+      const row: THREE.Vector3[] = [];
+      for (let j = 0; j <= 12; j++) {
+        const f = (j / 12) * 2 - 1;
+        row.push(new THREE.Vector3(-f * half, this.sheerYAtZ(z) + 0.022 + 0.02 * (1 - f * f), z));
+      }
+      capGrid.push(row);
+    }
+    const bowCap = new THREE.Mesh(this.buildLoftedSurface(capGrid, false), this.mats.redPaint);
     bowCap.receiveShadow = true;
     this.hullGroup.add(bowCap);
 
-    // Black trim edge bordering bow cap plate
     const capTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.025, 0.03),
-      this.mats.rubRail
+      softBox(this.innerHalfBeamAtZ(1.98) * 2 + 0.04, 0.09, 0.03),
+      this.mats.redPaint
     );
-    capTrim.position.set(0, 0.67, 2.09);
+    capTrim.position.set(0, this.sheerYAtZ(1.98) - 0.018, 1.98);
     this.hullGroup.add(capTrim);
 
     // --- Bow & Rear Deck Lockers with Raised Trim & Chrome D-Ring Pull Latches ---
@@ -787,14 +820,14 @@ export class LoweBoat {
       const deckY = l.z < 0 ? 0.6 : 0.628;
       // Recessed black rubber seam frame
       const seam = new THREE.Mesh(
-        new THREE.BoxGeometry(l.w, 0.012, l.d),
+        softBox(l.w, 0.012, l.d),
         this.mats.rubRail
       );
       seam.position.set(l.x, deckY, l.z);
       this.hullGroup.add(seam);
 
       const lid = new THREE.Mesh(
-        new THREE.BoxGeometry(l.w - 0.036, 0.018, l.d - 0.036),
+        softBox(l.w - 0.036, 0.018, l.d - 0.036),
         this.mats.carpet
       );
       lid.position.set(l.x, deckY + 0.004, l.z);
@@ -807,13 +840,10 @@ export class LoweBoat {
       this.hullGroup.add(latch);
     }
 
-    // --- Ergonomic Low-Profile Bow Casting Pedestal Seat (Port Side, Clear Sightlines!) ---
-    this.buildBowPedestalSeat();
-
     // --- Stainless Horned Cleats (2 Bow, 2 Stern) ---
     for (const pos of [
-      { x: -0.98, z: 1.38, y: this.sheerYAtZ(1.38) + 0.018, ry: 0.14 },
-      { x: 0.98, z: 1.38, y: this.sheerYAtZ(1.38) + 0.018, ry: -0.14 },
+      { x: -this.innerHalfBeamAtZ(1.38) - 0.03, z: 1.38, y: this.sheerYAtZ(1.38) + 0.018, ry: 0.14 },
+      { x: this.innerHalfBeamAtZ(1.38) + 0.03, z: 1.38, y: this.sheerYAtZ(1.38) + 0.018, ry: -0.14 },
       { x: -0.95, z: -2.02, y: this.sheerYAtZ(-2.02) + 0.02, ry: 0 },
       { x: 0.95, z: -2.02, y: this.sheerYAtZ(-2.02) + 0.02, ry: 0 },
     ]) {
@@ -823,9 +853,9 @@ export class LoweBoat {
       this.hullGroup.add(cleat);
     }
 
-    // --- LED Bow Navigation Lamp (Red Port / Green Starboard Lenses) ---
+    // --- LED Bow Navigation Lamp (bow is +Z, so port is +X) ---
     const navGroup = new THREE.Group();
-    navGroup.position.set(0, 0.75, 2.5);
+    navGroup.position.set(0, 0.76, 2.54);
     const navBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.048, 0.062, 0.044, 12),
       this.mats.chrome
@@ -834,27 +864,27 @@ export class LoweBoat {
     navGroup.add(navBody);
 
     const portLens = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.018, 0.036),
+      softBox(0.036, 0.018, 0.036),
       new THREE.MeshStandardMaterial({
         color: '#ff2b2b',
         emissive: '#ff1e1e',
         emissiveIntensity: 1.5,
       })
     );
-    portLens.position.set(-0.036, 0.004, 0.032);
-    portLens.rotation.y = -0.35;
+    portLens.position.set(0.036, 0.004, 0.032);
+    portLens.rotation.y = 0.35;
     navGroup.add(portLens);
 
     const stbdLens = new THREE.Mesh(
-      new THREE.BoxGeometry(0.036, 0.018, 0.036),
+      softBox(0.036, 0.018, 0.036),
       new THREE.MeshStandardMaterial({
         color: '#19e66b',
         emissive: '#10d45a',
         emissiveIntensity: 1.5,
       })
     );
-    stbdLens.position.set(0.036, 0.004, 0.032);
-    stbdLens.rotation.y = 0.35;
+    stbdLens.position.set(-0.036, 0.004, 0.032);
+    stbdLens.rotation.y = -0.35;
     navGroup.add(stbdLens);
     this.hullGroup.add(navGroup);
 
@@ -946,7 +976,7 @@ export class LoweBoat {
   private createStainlessCleat(): THREE.Group {
     const g = new THREE.Group();
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(0.042, 0.012, 0.1),
+      softBox(0.042, 0.012, 0.1),
       this.mats.chrome
     );
     g.add(base);
@@ -987,60 +1017,14 @@ export class LoweBoat {
     return g;
   }
 
-  private buildBowPedestalSeat(): void {
-    // Low-profile port-side lean seat clear of Lowrance HDS-9 & river sightlines
-    const seatGroup = new THREE.Group();
-    seatGroup.position.set(-0.58, 0.635, 1.06);
-
-    const floorPlate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.115, 0.016, 18),
-      this.mats.brushedSteel
-    );
-    seatGroup.add(floorPlate);
-
-    const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.028, 0.36, 14),
-      this.mats.chrome
-    );
-    post.position.y = 0.18;
-    seatGroup.add(post);
-
-    const collar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 0.032, 14),
-      this.mats.matteBlack
-    );
-    collar.position.y = 0.33;
-    seatGroup.add(collar);
-
-    // Ergonomic sculpted lean saddle cushion
-    const saddleGeo = new THREE.CylinderGeometry(0.19, 0.17, 0.095, 18);
-    saddleGeo.scale(1.18, 1, 0.72);
-    const saddle = new THREE.Mesh(saddleGeo, this.mats.charcoalVinyl);
-    saddle.position.y = 0.39;
-    saddle.rotation.x = 0.1;
-    saddle.castShadow = true;
-    seatGroup.add(saddle);
-
-    const redLip = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.195, 0.185, 0.035, 18),
-      this.mats.crimsonVinyl
-    );
-    redLip.scale.set(1.18, 1, 0.72);
-    redLip.position.set(0, 0.41, -0.02);
-    redLip.rotation.x = 0.1;
-    seatGroup.add(redLip);
-
-    this.hullGroup.add(seatGroup);
-  }
-
   private buildSpareRods(): void {
     const corkMat = new THREE.MeshStandardMaterial({
       map: this.createCorkTexture(),
       roughness: 0.9,
     });
     const rodOffsets = [
-      { x: -0.82, y: 0.652, ry: 0.04, zShift: 0 },
-      { x: -0.74, y: 0.652, ry: 0.055, zShift: -0.08 },
+      { x: -0.82, y: 0.652, ry: 0.17, zShift: 0 },
+      { x: -0.74, y: 0.652, ry: 0.185, zShift: -0.08 },
     ];
     for (const ro of rodOffsets) {
       const rg = new THREE.Group();
@@ -1057,7 +1041,7 @@ export class LoweBoat {
 
       // Compact baitcaster reel sitting on spare rod
       const miniReel = new THREE.Mesh(
-        new THREE.BoxGeometry(0.042, 0.036, 0.046),
+        softBox(0.042, 0.036, 0.046),
         this.mats.matteBlack
       );
       miniReel.position.set(0, 0.028, 0.16);
@@ -1089,7 +1073,7 @@ export class LoweBoat {
 
     // Velcro rubberized rod-keeper strap across both spare rods
     const strap = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.018, 0.032),
+      softBox(0.24, 0.018, 0.032),
       this.mats.rubRail
     );
     strap.position.set(-0.77, 0.665, 1.18);
@@ -1099,7 +1083,7 @@ export class LoweBoat {
   private buildSideConsoleAndSeats(): void {
     // --- Sculpted Starboard Side Console ---
     const consoleGroup = new THREE.Group();
-    consoleGroup.position.set(0.58, 0.28, -0.24);
+    consoleGroup.position.set(-0.58, 0.28, -0.24); // bow is +Z, so starboard is -X
 
     // Side profile extruded for sleek angled bass-boat helm silhouette
     const sideProfile = new THREE.Shape();
@@ -1115,38 +1099,22 @@ export class LoweBoat {
     const shellGeo = new THREE.ExtrudeGeometry(sideProfile, {
       depth: 0.62,
       bevelEnabled: true,
-      bevelThickness: 0.032,
-      bevelSize: 0.025,
-      bevelSegments: 3,
+      bevelThickness: 0.045,
+      bevelSize: 0.045,
+      bevelSegments: 6,
     });
     // Orient shape so profile X runs along boat Z, depth runs along boat X
     shellGeo.rotateY(-Math.PI / 2);
     shellGeo.translate(0.31, 0, 0);
 
-    const shell = new THREE.Mesh(shellGeo, this.mats.darkCharcoal);
+    const shell = new THREE.Mesh(shellGeo, this.mats.creamGel);
     shell.castShadow = true;
     shell.receiveShadow = true;
     consoleGroup.add(shell);
 
-    // Candy Apple Red lower kick side fascia
-    const redAccent = new THREE.Mesh(
-      new THREE.BoxGeometry(0.69, 0.11, 0.58),
-      this.mats.redPaint
-    );
-    redAccent.position.set(0, 0.34, 0.02);
-    consoleGroup.add(redAccent);
-
-    // Brushed silver trim strip above red accent
-    const silverTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.7, 0.02, 0.59),
-      this.mats.silverStripe
-    );
-    silverTrim.position.set(0, 0.41, 0.02);
-    consoleGroup.add(silverTrim);
-
     // Matte black dash panel recess facing captain (-Z)
     const dashPanel = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.28, 0.04),
+      softBox(0.56, 0.28, 0.04),
       this.mats.matteBlack
     );
     dashPanel.position.set(0, 0.64, -0.25);
@@ -1186,7 +1154,7 @@ export class LoweBoat {
     // Backlit marine toggle switches row
     for (let i = 0; i < 5; i++) {
       const sw = new THREE.Mesh(
-        new THREE.BoxGeometry(0.022, 0.034, 0.018),
+        softBox(0.022, 0.034, 0.018),
         new THREE.MeshStandardMaterial({
           color: i === 0 ? '#ef4444' : '#334155',
           emissive: i === 0 ? '#ef4444' : '#0ea5e9',
@@ -1202,7 +1170,7 @@ export class LoweBoat {
     const screenMat = new THREE.MeshPhysicalMaterial({
       color: '#16252f',
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.34,
       roughness: 0.07,
       metalness: 0.15,
       clearcoat: 1.0,
@@ -1218,7 +1186,7 @@ export class LoweBoat {
       const ang = THREE.MathUtils.lerp(-Math.PI * 0.48, Math.PI * 0.48, s);
       const bx = Math.sin(ang) * 0.34;
       const bz = Math.cos(ang) * 0.26 + 0.02;
-      const height = 0.27 - Math.abs(ang) * 0.045;
+      const height = 0.36 - Math.pow(Math.abs(ang), 2) * 0.11;
       const botPt = new THREE.Vector3(bx, 0.8, bz);
       const topPt = new THREE.Vector3(bx * 0.88, 0.8 + height, bz - 0.14);
       wsBotPts.push(botPt);
@@ -1229,8 +1197,8 @@ export class LoweBoat {
     consoleGroup.add(wsMesh);
 
     const topTrim = new THREE.Mesh(
-      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wsTopPts), 24, 0.011, 6, false),
-      this.mats.aluAnodized
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wsTopPts), 40, 0.017, 10, false),
+      this.mats.matteBlack
     );
     consoleGroup.add(topTrim);
 
@@ -1268,7 +1236,7 @@ export class LoweBoat {
     for (let s = 0; s < 3; s++) {
       const a = Math.PI / 2 + (s * Math.PI * 2) / 3;
       const spoke = new THREE.Mesh(
-        new THREE.BoxGeometry(0.026, 0.125, 0.012),
+        softBox(0.026, 0.125, 0.012),
         this.mats.aluAnodized
       );
       spoke.position.set(Math.cos(a) * 0.072, Math.sin(a) * 0.072, -0.004);
@@ -1277,12 +1245,12 @@ export class LoweBoat {
     }
     consoleGroup.add(helm);
 
-    // Stainless Grab Handle on Port Side of Console
+    // Stainless Grab Handle on Inboard Side of Console
     const grabPts = [
-      new THREE.Vector3(-0.34, 0.48, 0.18),
-      new THREE.Vector3(-0.39, 0.62, 0.14),
-      new THREE.Vector3(-0.39, 0.72, -0.08),
-      new THREE.Vector3(-0.34, 0.68, -0.18),
+      new THREE.Vector3(0.34, 0.48, 0.18),
+      new THREE.Vector3(0.39, 0.62, 0.14),
+      new THREE.Vector3(0.39, 0.72, -0.08),
+      new THREE.Vector3(0.34, 0.68, -0.18),
     ];
     const grabHandle = new THREE.Mesh(
       new THREE.TubeGeometry(new THREE.CatmullRomCurve3(grabPts), 16, 0.011, 8, false),
@@ -1298,7 +1266,7 @@ export class LoweBoat {
     miniFF.position.set(0.26, 0.9, -0.1);
     miniFF.rotation.set(-0.25, 0.32, 0);
     const miniBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.13, 0.04),
+      softBox(0.18, 0.13, 0.04),
       this.mats.matteBlack
     );
     miniFF.add(miniBody);
@@ -1328,15 +1296,15 @@ export class LoweBoat {
       this.mats.chrome
     );
     plaqueBezel.rotation.z = Math.PI / 2;
-    plaqueBezel.position.set(0.37, 0.56, -0.02);
+    plaqueBezel.position.set(-0.385, 0.56, -0.02);
     consoleGroup.add(plaqueBezel);
 
     const plaqueFace = new THREE.Mesh(
       new THREE.CircleGeometry(0.132, 32),
       new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true })
     );
-    plaqueFace.rotation.y = Math.PI / 2;
-    plaqueFace.position.set(0.383, 0.56, -0.02);
+    plaqueFace.rotation.y = -Math.PI / 2;
+    plaqueFace.position.set(-0.398, 0.56, -0.02);
     consoleGroup.add(plaqueFace);
 
     this.hullGroup.add(consoleGroup);
@@ -1344,33 +1312,24 @@ export class LoweBoat {
     // --- Mercury Chrome Side-Mount Throttle Binnacle ---
     this.buildThrottleBinnacle();
 
-    // --- Contoured Crimson & Charcoal Marine Bucket Seats ---
-    this.buildBucketSeat(-0.5, 0.31, -0.96);
-    this.buildBucketSeat(0.5, 0.31, -0.96);
-
-    // Center carpeted step-cushion between seats leading onto rear deck
-    const centerStep = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.14, 0.42),
-      this.mats.charcoalVinyl
-    );
-    centerStep.position.set(0, 0.38, -0.96);
-    centerStep.castShadow = true;
-    centerStep.receiveShadow = true;
-    this.hullGroup.add(centerStep);
+    // Three seats abreast, plus the raised fishing chair on the rear deck
+    for (const x of [-0.56, 0, 0.56]) this.buildSeat(x, 0.29, -0.96);
+    this.buildSeat(0.1, 0.61, -1.62, 0.34);
   }
 
   private buildThrottleBinnacle(): void {
     const g = new THREE.Group();
-    g.position.set(0.92, 0.56, -0.66);
+    g.position.set(-0.92, 0.56, -0.66);
+    g.scale.x = -1;
 
     const plate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.045, 0.16, 0.24),
+      softBox(0.045, 0.16, 0.24),
       this.mats.chrome
     );
     g.add(plate);
 
     const arm = new THREE.Mesh(
-      new THREE.BoxGeometry(0.024, 0.22, 0.036),
+      softBox(0.024, 0.22, 0.036),
       this.mats.chrome
     );
     arm.position.set(-0.04, 0.11, 0.02);
@@ -1387,7 +1346,7 @@ export class LoweBoat {
 
     // Red power trim rocker switch
     const rocker = new THREE.Mesh(
-      new THREE.BoxGeometry(0.026, 0.018, 0.018),
+      softBox(0.026, 0.018, 0.018),
       this.mats.redAccent
     );
     rocker.position.set(-0.11, 0.222, 0.064);
@@ -1396,100 +1355,147 @@ export class LoweBoat {
     this.hullGroup.add(g);
   }
 
-  private buildBucketSeat(x: number, y: number, z: number): void {
+  /** Upholstery panel painted to match the real boat: white, silver, black bolsters, red flashes. */
+  private createSeatTexture(kind: 'back' | 'cushion'): THREE.CanvasTexture {
+    const n = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = n;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#17191d';
+    ctx.fillRect(0, 0, n, n);
+    // Symmetric panel: half-width at the top, shoulder and base
+    const panel = (color: string, top: number, shoulder: number, base: number, y0: number): void => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(256 - top, y0);
+      ctx.quadraticCurveTo(256 - shoulder, y0 + 60, 256 - shoulder, 230);
+      ctx.quadraticCurveTo(256 - shoulder + 8, 400, 256 - base, n);
+      ctx.lineTo(256 + base, n);
+      ctx.quadraticCurveTo(256 + shoulder - 8, 400, 256 + shoulder, 230);
+      ctx.quadraticCurveTo(256 + shoulder, y0 + 60, 256 + top, y0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40,40,44,0.45)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    };
+    if (kind === 'back') {
+      panel('#a9abad', 190, 200, 214, -10);
+      panel('#e6e4de', 176, 150, 150, -10);
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = '#b3192a';
+        ctx.beginPath();
+        ctx.moveTo(256 + side * 172, 40);
+        ctx.quadraticCurveTo(256 + side * 214, 150, 256 + side * 158, 300);
+        ctx.quadraticCurveTo(256 + side * 172, 170, 256 + side * 140, 62);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Paler arched insert in the lower back, with a centre seam
+      ctx.fillStyle = '#d3d4d3';
+      ctx.beginPath();
+      ctx.moveTo(130, n);
+      ctx.lineTo(130, 290);
+      ctx.quadraticCurveTo(256, 170, 382, 290);
+      ctx.lineTo(382, n);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(70,70,74,0.5)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(256, 236);
+      ctx.lineTo(256, n);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#a9abad';
+      ctx.fillRect(34, 0, 444, n);
+      ctx.fillStyle = '#e6e4de';
+      ctx.fillRect(128, 0, 256, n);
+      ctx.strokeStyle = 'rgba(40,40,44,0.45)';
+      ctx.lineWidth = 3;
+      for (const x of [34, 128, 384, 478]) ctx.strokeRect(x, -5, 0.1, n + 10);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+
+  /** Stuffed cushion in the X-Y plane facing +Z; the art maps to the front, the back stays black. */
+  private createPillow(w: number, h: number, d: number, taper = 0): THREE.BufferGeometry {
+    const geo = new THREE.SphereGeometry(1, 28, 18);
+    geo.rotateX(Math.PI / 2);
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const pw = (v: number, e: number): number => Math.sign(v) * Math.pow(Math.abs(v), e);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const r = Math.hypot(x, y) || 1e-6;
+      const flat = Math.pow(r, 0.55); // broad face, tight rolled edge
+      const px = pw(x / r, 0.55) * flat;
+      const py = pw(y / r, 0.55) * flat;
+      pos.setXYZ(i, px * w * 0.5 * (1 - taper * Math.max(0, py) ** 2), py * h * 0.5, pw(z, 0.8) * d * 0.5);
+      if (z >= -0.02) uv.setXY(i, 0.5 + px * 0.5, 0.5 + py * 0.5);
+      else uv.setXY(i, 0.005, 0.5);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private buildSeat(x: number, y: number, z: number, pedestal = 0): void {
+    if (!this.seatParts) {
+      const mat = (kind: 'back' | 'cushion'): THREE.MeshPhysicalMaterial =>
+        new THREE.MeshPhysicalMaterial({
+          map: this.createSeatTexture(kind),
+          roughness: 0.52,
+          clearcoat: 0.18,
+          clearcoatRoughness: 0.5,
+        });
+      const cushion = this.createPillow(0.47, 0.46, 0.13);
+      cushion.rotateX(-Math.PI / 2);
+      this.seatParts = {
+        back: this.createPillow(0.47, 0.54, 0.13, 0.16),
+        cushion,
+        backMat: mat('back'),
+        cushionMat: mat('cushion'),
+        frameMat: new THREE.MeshStandardMaterial({ color: '#d5d2c8', roughness: 0.5 }),
+      };
+    }
+    const parts = this.seatParts;
     const g = new THREE.Group();
     g.position.set(x, y, z);
 
-    // Recessed molded seat base box
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.14, 0.44),
-      this.mats.darkCharcoal
-    );
-    base.position.y = 0.07;
-    base.castShadow = true;
-    g.add(base);
-
-    // Contoured charcoal seat cushion + thigh bolsters
-    const pan = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.11, 0.44),
-      this.mats.charcoalVinyl
-    );
-    pan.position.set(0, 0.18, 0.02);
-    pan.castShadow = true;
-    g.add(pan);
-
-    for (const bx of [-0.215, 0.215]) {
-      const thighBolster = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.062, 0.44, 12),
-        this.mats.crimsonVinyl
-      );
-      thighBolster.rotation.x = Math.PI / 2;
-      thighBolster.scale.set(0.82, 1, 1.15);
-      thighBolster.position.set(bx, 0.215, 0.02);
-      thighBolster.castShadow = true;
-      g.add(thighBolster);
+    if (pedestal > 0) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.115, 0.016, 24), this.mats.brushedSteel);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, pedestal, 18), this.mats.chrome);
+      post.position.y = pedestal * 0.5;
+      post.castShadow = true;
+      g.add(plate, post);
+    } else {
+      const box = new THREE.Mesh(softBox(0.42, 0.12, 0.4, 0.015), this.mats.carpet);
+      box.position.y = 0.06;
+      g.add(box);
     }
-
-    // Reclined contoured backrest assembly
-    const backPivot = new THREE.Group();
-    backPivot.position.set(0, 0.22, -0.18);
-    backPivot.rotation.x = -0.16;
-
-    const backCore = new THREE.Mesh(
-      new THREE.BoxGeometry(0.4, 0.46, 0.11),
-      this.mats.charcoalVinyl
-    );
-    backCore.position.set(0, 0.23, 0);
-    backCore.castShadow = true;
-    backPivot.add(backCore);
-
-    // Two-tone stitched crimson center insert panel
-    const insert = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.34, 0.03),
-      this.mats.crimsonVinyl
-    );
-    insert.position.set(0, 0.24, 0.048);
-    backPivot.add(insert);
-
-    // Sculpted side shoulder/lumbar wings
-    for (const sx of [-0.215, 0.215]) {
-      const wing = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.068, 0.46, 12),
-        this.mats.crimsonVinyl
-      );
-      wing.scale.set(0.85, 1, 1.18);
-      wing.position.set(sx, 0.23, 0.03);
-      wing.rotation.z = sx > 0 ? -0.06 : 0.06;
-      wing.castShadow = true;
-      backPivot.add(wing);
-
-      // Brushed aluminum recliner hinge plate
-      const hinge = new THREE.Mesh(
-        new THREE.BoxGeometry(0.018, 0.12, 0.06),
-        this.mats.aluAnodized
-      );
-      hinge.position.set(sx * 1.15, 0.02, -0.01);
-      backPivot.add(hinge);
+    const base = pedestal > 0 ? pedestal : 0.12;
+    const pan = new THREE.Mesh(softBox(0.4, 0.03, 0.4, 0.01), parts.frameMat);
+    pan.position.y = base + 0.012;
+    const cushion = new THREE.Mesh(parts.cushion, parts.cushionMat);
+    cushion.position.set(0, base + 0.08, 0.03);
+    cushion.castShadow = true;
+    const back = new THREE.Mesh(parts.back, parts.backMat);
+    back.position.set(0, base + 0.37, -0.215);
+    back.rotation.x = -0.16;
+    back.castShadow = true;
+    g.add(pan, cushion, back);
+    for (const side of [-1, 1]) {
+      const hinge = new THREE.Mesh(softBox(0.018, 0.2, 0.055, 0.006), parts.frameMat);
+      hinge.position.set(side * 0.232, base + 0.12, -0.17);
+      hinge.rotation.x = -0.3;
+      g.add(hinge);
     }
-
-    // Tapered integrated headrest pillow
-    const headrest = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.15, 0.15, 14),
-      this.mats.charcoalVinyl
-    );
-    headrest.scale.set(1.25, 1, 0.46);
-    headrest.position.set(0, 0.51, 0.01);
-    headrest.castShadow = true;
-    backPivot.add(headrest);
-
-    const headPiping = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.024, 0.095),
-      this.mats.crimsonVinyl
-    );
-    headPiping.position.set(0, 0.46, 0.015);
-    backPivot.add(headPiping);
-
-    g.add(backPivot);
     this.hullGroup.add(g);
   }
 
@@ -1501,7 +1507,7 @@ export class LoweBoat {
 
     // Anodized aluminum bolted base plate
     const basePlate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.024, 0.72),
+      softBox(0.18, 0.024, 0.72),
       this.mats.aluAnodized
     );
     basePlate.castShadow = true;
@@ -1522,14 +1528,14 @@ export class LoweBoat {
     // Scissor-arm stow bracket rails & cross pins
     for (const rx of [-0.068, 0.068]) {
       const lowerRail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.024, 0.045, 0.64),
+        softBox(0.024, 0.045, 0.64),
         this.mats.matteBlack
       );
       lowerRail.position.set(rx, 0.042, 0.04);
       tmGroup.add(lowerRail);
 
       const upperArm = new THREE.Mesh(
-        new THREE.BoxGeometry(0.022, 0.036, 0.56),
+        softBox(0.022, 0.036, 0.56),
         this.mats.matteBlack
       );
       upperArm.position.set(rx, 0.095, 0.14);
@@ -1568,8 +1574,8 @@ export class LoweBoat {
 
     // Deployed composite shaft dropping cleanly into water
     const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.02, 1.56, 12),
-      this.mats.matteBlack
+      new THREE.CylinderGeometry(0.019, 0.019, 1.56, 18),
+      this.mats.chrome
     );
     shaft.position.set(0, -0.34, 0.36);
     shaft.castShadow = true;
@@ -1640,7 +1646,7 @@ export class LoweBoat {
     tmGroup.add(pod);
 
     const tmSkeg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.012, 0.12, 0.13),
+      softBox(0.012, 0.12, 0.13),
       this.mats.matteBlack
     );
     tmSkeg.position.set(0, -1.16, 0.33);
@@ -1648,15 +1654,20 @@ export class LoweBoat {
 
     this.trollingProp = new THREE.Group();
     this.trollingProp.position.set(0, -1.08, 0.17);
-    for (let i = 0; i < 2; i++) {
-      const b = new THREE.Mesh(
-        new THREE.BoxGeometry(0.036, 0.19, 0.012),
-        this.mats.rubRail
-      );
-      b.rotation.z = i * Math.PI + 0.4;
-      b.rotation.y = 0.25;
-      this.trollingProp.add(b);
+    // Three broad weedless blades
+    const bladeGeo = new THREE.SphereGeometry(1, 18, 12);
+    bladeGeo.scale(0.038, 0.072, 0.006);
+    bladeGeo.translate(0.008, 0.088, 0);
+    for (let i = 0; i < 3; i++) {
+      const arm = new THREE.Group();
+      arm.rotation.z = (i * Math.PI * 2) / 3 + 0.4;
+      const b = new THREE.Mesh(bladeGeo, this.mats.rubRail);
+      b.rotation.y = 0.5;
+      arm.add(b);
+      this.trollingProp.add(arm);
     }
+    const propNut = new THREE.Mesh(new THREE.SphereGeometry(0.026, 14, 10), this.mats.matteBlack);
+    this.trollingProp.add(propNut);
     tmGroup.add(this.trollingProp);
 
     this.hullGroup.add(tmGroup);
@@ -1665,12 +1676,12 @@ export class LoweBoat {
     const trayGroup = new THREE.Group();
     trayGroup.position.set(0.04, 0.628, 1.98);
     const trayRim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.34, 0.022, 0.46),
+      softBox(0.34, 0.022, 0.46),
       this.mats.rubRail
     );
     trayGroup.add(trayRim);
     const trayWell = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.028, 0.4),
+      softBox(0.28, 0.028, 0.4),
       this.mats.darkCharcoal
     );
     trayWell.position.y = 0.002;
@@ -1678,7 +1689,7 @@ export class LoweBoat {
 
     // Tilted heel-toe foot pedal + rotary speed dial
     const pedal = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.038, 0.28),
+      softBox(0.18, 0.038, 0.28),
       this.mats.matteBlack
     );
     pedal.position.set(0, 0.036, -0.02);
@@ -1739,7 +1750,7 @@ export class LoweBoat {
     this.hullGroup.add(arm);
 
     const wingKnob = new THREE.Mesh(
-      new THREE.BoxGeometry(0.088, 0.024, 0.024),
+      softBox(0.088, 0.024, 0.024),
       this.mats.chrome
     );
     wingKnob.position.set(-0.4, 0.8, 1.91);
@@ -1761,14 +1772,14 @@ export class LoweBoat {
 
     // U-shaped gimbal cradle around the unit
     const gimbalBase = new THREE.Mesh(
-      new THREE.BoxGeometry(0.41, 0.026, 0.075),
+      softBox(0.41, 0.026, 0.075),
       this.mats.matteBlack
     );
     gimbalBase.position.set(0, -0.145, -0.01);
     ffHead.add(gimbalBase);
     for (const gx of [-0.2, 0.2]) {
       const ear = new THREE.Mesh(
-        new THREE.BoxGeometry(0.018, 0.16, 0.055),
+        softBox(0.018, 0.16, 0.055),
         this.mats.matteBlack
       );
       ear.position.set(gx, -0.075, -0.01);
@@ -1785,14 +1796,14 @@ export class LoweBoat {
 
     // Main ruggedized HDS-9 chassis + bezel
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.38, 0.245, 0.064),
+      softBox(0.38, 0.245, 0.064),
       this.mats.matteBlack
     );
     body.castShadow = true;
     ffHead.add(body);
 
     const bezelTrim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.39, 0.255, 0.02),
+      softBox(0.39, 0.255, 0.02),
       this.mats.rubRail
     );
     bezelTrim.position.z = 0.026;
@@ -1809,7 +1820,7 @@ export class LoweBoat {
     // Right-side tactile micro keypad buttons
     for (let i = 0; i < 4; i++) {
       const btn = new THREE.Mesh(
-        new THREE.BoxGeometry(0.028, 0.022, 0.008),
+        softBox(0.028, 0.022, 0.008),
         new THREE.MeshStandardMaterial({
           color: i === 3 ? '#ef4444' : '#2a333e',
           emissive: i === 3 ? '#dc2626' : '#38bdf8',
@@ -1822,7 +1833,7 @@ export class LoweBoat {
 
     // Subtle silver logo bar below display
     const logoBar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 0.012, 0.006),
+      softBox(0.11, 0.012, 0.006),
       this.mats.silverStripe
     );
     logoBar.position.set(-0.022, -0.108, 0.038);
@@ -1945,7 +1956,7 @@ export class LoweBoat {
 
     // --- Transom Clamp Bracket & Dual Hydraulic Tilt/Trim Rams ---
     const bracket = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.24, 0.14),
+      softBox(0.32, 0.24, 0.14),
       this.mats.darkCharcoal
     );
     bracket.position.set(0, -0.06, -0.02);
@@ -2016,7 +2027,7 @@ export class LoweBoat {
     // Recessed side air intake vents & rear exhaust louvers
     for (const side of [-1, 1] as const) {
       const vent = new THREE.Mesh(
-        new THREE.BoxGeometry(0.022, 0.08, 0.16),
+        softBox(0.022, 0.08, 0.16),
         this.mats.darkCharcoal
       );
       vent.position.set(side * 0.228, 0.59, -0.34);
@@ -2025,7 +2036,7 @@ export class LoweBoat {
     }
     for (let i = 0; i < 3; i++) {
       const louver = new THREE.Mesh(
-        new THREE.BoxGeometry(0.16, 0.018, 0.018),
+        softBox(0.16, 0.018, 0.018),
         this.mats.darkCharcoal
       );
       louver.position.set(0, 0.56 - i * 0.036, -0.52);
@@ -2051,7 +2062,7 @@ export class LoweBoat {
 
     // Rear '60' crimson badge plate
     const rearBadge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.075, 0.018),
+      softBox(0.16, 0.075, 0.018),
       this.mats.redAccent
     );
     rearBadge.position.set(0, 0.42, -0.542);
@@ -2078,7 +2089,7 @@ export class LoweBoat {
 
     // --- Hydrodynamic Torpedo Gearcase, Anti-Cavitation Plate & Swept Skeg ---
     const antiCav = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.018, 0.38),
+      softBox(0.24, 0.018, 0.38),
       this.mats.matteBlack
     );
     antiCav.position.set(0, -0.54, -0.23);
@@ -2241,7 +2252,7 @@ export class LoweBoat {
 
     // Ergonomic downward casting reel-seat trigger
     const trigger = new THREE.Mesh(
-      new THREE.BoxGeometry(0.01, 0.038, 0.018),
+      softBox(0.01, 0.038, 0.018),
       this.mats.matteBlack
     );
     trigger.position.set(0, -0.026, 0.095);
@@ -2263,7 +2274,7 @@ export class LoweBoat {
 
     // Reel mounting foot
     const reelFoot = new THREE.Mesh(
-      new THREE.BoxGeometry(0.022, 0.018, 0.068),
+      softBox(0.022, 0.018, 0.068),
       this.mats.matteBlack
     );
     reelFoot.position.set(0, -0.028, 0);
@@ -2311,7 +2322,7 @@ export class LoweBoat {
 
     // Chrome thumb bar behind spool
     const thumbBar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.038, 0.008, 0.018),
+      softBox(0.038, 0.008, 0.018),
       this.mats.chrome
     );
     thumbBar.position.set(0, 0.006, -0.028);
@@ -2343,7 +2354,7 @@ export class LoweBoat {
     starDrag.add(dragHub);
     for (let i = 0; i < 6; i++) {
       const ray = new THREE.Mesh(
-        new THREE.BoxGeometry(0.005, 0.026, 0.006),
+        softBox(0.005, 0.026, 0.006),
         goldMat
       );
       ray.rotation.x = (i * Math.PI) / 3;
@@ -2367,7 +2378,7 @@ export class LoweBoat {
     // Curved twin-paddle crank handle attached to public reelHandlePivot
     this.reelHandlePivot.position.set(0.056, 0.042, 0.115);
     const crankArm = new THREE.Mesh(
-      new THREE.BoxGeometry(0.009, 0.096, 0.016),
+      softBox(0.009, 0.096, 0.016),
       this.mats.matteBlack
     );
     this.reelHandlePivot.add(crankArm);
@@ -2380,7 +2391,7 @@ export class LoweBoat {
     this.reelHandlePivot.add(crankNut);
     for (const ky of [-0.044, 0.044]) {
       const knob = new THREE.Mesh(
-        new THREE.BoxGeometry(0.028, 0.014, 0.022),
+        softBox(0.028, 0.014, 0.022),
         evaMat
       );
       knob.position.set(0.016, ky, 0);
@@ -2432,7 +2443,7 @@ export class LoweBoat {
 
       // Support legs connecting ring down to graphite blank
       const leg = new THREE.Mesh(
-        new THREE.BoxGeometry(Math.max(0.0022, radius * 0.18), legHeight, Math.max(0.003, radius * 0.25)),
+        softBox(Math.max(0.0022, radius * 0.18), legHeight, Math.max(0.003, radius * 0.25)),
         this.mats.chrome
       );
       leg.position.set(0, legHeight * 0.5, -radius * 0.22);

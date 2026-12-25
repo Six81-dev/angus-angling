@@ -28,6 +28,8 @@ import { LoweBoat } from './world/LoweBoat';
 import { LureRenderer } from './world/LureRenderer';
 import { ActiveFish, FishSystem } from './world/FishSystem';
 import { CameraController } from './camera/CameraController';
+import { GradePass } from './render/GradePass';
+import { enableWaterOptics } from './world/WaterOptics';
 import { SoundEngine } from './audio/SoundEngine';
 import { AdvisorContext, SkipperAdvisor } from './SkipperAdvisor';
 
@@ -41,6 +43,10 @@ export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
+  private readonly gradePass = new GradePass();
+  private qualityLevel = 0;
+  private frameMsAvg = 16;
+  private slowFor = 0;
   private readonly scene: THREE.Scene;
   private readonly cameraCtrl: CameraController;
   private readonly env: Environment;
@@ -181,19 +187,25 @@ export class GameEngine {
     this.composer.addPass(new RenderPass(this.scene, this.cameraCtrl.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)),
-      0.24,
-      0.38,
-      0.86
+      0.3,
+      0.55,
+      0.92
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.gradePass);
+    // The canvas's own antialiasing is lost once we render to a texture, so ask for it here.
+    // Only the buffer the scene is drawn into needs the extra samples.
+    this.composer.renderTarget2.samples = this.renderer.getPixelRatio() >= 2 ? 2 : 4;
 
     this.env = new Environment(this.scene, this.renderer);
     this.env.applySpot(this.spotId);
     this.env.applyWeather(this.weather);
+    this.gradePass.setLook(this.weather);
 
     this.boat = new LoweBoat();
     this.scene.add(this.boat.group);
+    enableWaterOptics(this.boat.group);
 
     this.lureRenderer = new LureRenderer(this.scene);
     this.lureRenderer.setLure(this.lureId);
@@ -206,6 +218,8 @@ export class GameEngine {
     this.scene.add(this.aimReticle);
 
     this.bindEvents();
+    // Phones and tablets start one step down
+    if (window.matchMedia('(pointer: coarse)').matches) this.setQuality(1);
     this.emitHud();
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
@@ -415,6 +429,7 @@ export class GameEngine {
   public setWeather(weather: WeatherPreset): void {
     this.weather = weather;
     this.env.applyWeather(weather);
+    this.gradePass.setLook(weather);
     this.persistSave();
     if (this.phase !== 'title') {
       this.skipper.onWeatherChanged(weather);
@@ -960,6 +975,36 @@ export class GameEngine {
       this.releaseCast();
     }
   };
+
+  /**
+   * Steps rendering cost down if the device can't hold a smooth frame rate. It never steps
+   * back up, which avoids visible flicker between levels.
+   */
+  private governQuality(ms: number): void {
+    if (this.elapsedTime < 3 || document.hidden) return;
+    this.frameMsAvg += (ms - this.frameMsAvg) * 0.05;
+    this.slowFor = this.frameMsAvg > 25 ? this.slowFor + ms : 0;
+    if (this.slowFor < 1500 || this.qualityLevel >= 3) return;
+    this.setQuality(this.qualityLevel + 1);
+  }
+
+  private setQuality(level: number): void {
+    this.qualityLevel = level;
+    this.slowFor = 0;
+    this.frameMsAvg = 16;
+    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
+    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * scale);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.env.reflectionQuality = [
+      { every: 1, scale: 0.5 },
+      { every: 1, scale: 0.4 },
+      { every: 2, scale: 0.35 },
+      { every: 3, scale: 0.3 },
+    ][this.qualityLevel];
+    if (this.qualityLevel >= 2) this.composer.renderTarget2.samples = 0;
+    this.handleResize();
+  }
 
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth);
@@ -1507,7 +1552,12 @@ export class GameEngine {
       this.boat.updateLowranceDisplay(boatDepthFt);
     }
 
+    const cam = this.cameraCtrl.camera;
+    const sun = this.env.getSun();
+    this.env.renderReflection(cam, [this.fishSystem.group, this.aimReticle]);
+    this.gradePass.sync(cam, sun.dir, sun.color, this.isUnderwater, this.elapsedTime, rawDt);
     this.composer.render();
+    this.governQuality(rawDt * 1000);
 
     // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
     if (nowMs - this.lastHudEmit > 50) {
