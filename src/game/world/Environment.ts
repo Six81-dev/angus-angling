@@ -1358,26 +1358,26 @@ export class Environment {
             }
           }
 
-          // Crisp fishing-line V-wake arms in the water surface shader
+          // Subtle crisp fishing-line V-wake arms in the water surface shader
           float lineWakeFoam = 0.0;
           if (uLineWakeIntensity > 0.01) {
             vec2 dir = normalize(uLineWakeDir);
             vec2 right = vec2(-dir.y, dir.x);
             vec2 rel = p - uLineWakePos;
             float along = dot(rel, -dir);
-            if (along > -0.18 && along < 4.2) {
+            if (along > -0.08 && along < 1.85) {
               float across = abs(dot(rel, right));
-              float armCenter = max(0.0, along) * 0.42 + 0.04;
-              float armWidth = 0.055 + max(0.0, along) * 0.052;
+              float armCenter = max(0.0, along) * 0.28 + 0.02;
+              float armWidth = 0.024 + max(0.0, along) * 0.022;
               float armDist = abs(across - armCenter);
               float vArm = exp(-pow(armDist / armWidth, 2.0) * 2.2);
               float innerRipple = exp(-pow(abs(across - armCenter * 0.56) / (armWidth * 0.85), 2.0) * 2.6) * 0.42;
-              float apex = exp(-dot(rel, rel) * 18.0) * 1.25;
-              float fade = smoothstep(-0.18, 0.06, along) * (1.0 - smoothstep(0.5, 4.1, along));
+              float apex = exp(-dot(rel, rel) * 42.0) * 0.52;
+              float fade = smoothstep(-0.08, 0.05, along) * (1.0 - smoothstep(0.35, 1.8, along));
               float froth = 0.72 + 0.28 * sin(along * 14.0 - uTime * 9.0 + r0 * 2.0);
               lineWakeFoam = ((vArm + innerRipple) * fade * froth + apex) * uLineWakeIntensity;
               float sideSign = dot(rel, right) >= 0.0 ? 1.0 : -1.0;
-              splashGrad += right * sideSign * vArm * fade * uLineWakeIntensity * 1.15;
+              splashGrad += right * sideSign * vArm * fade * uLineWakeIntensity * 0.42;
             }
           }
 
@@ -1389,7 +1389,7 @@ export class Environment {
           float hullFoam = smoothstep(0.92, 1.0, bDist) * (1.0 - smoothstep(1.0, 1.28, bDist));
           hullFoam *= 0.38 + 0.18 * sin(bDist * 22.0 - uTime * 3.4);
 
-          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.88 + hullFoam * 0.18, 0.0, 0.95);
+          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.36 + hullFoam * 0.18, 0.0, 0.95);
 
           if (gl_FrontFacing) {
             // ABOVE WATER: Fresnel sky reflection + solar glitter path + amber-emerald depth
@@ -1436,7 +1436,7 @@ export class Environment {
             tirColor += vec3(0.18, 0.32, 0.34) * pow(1.0 - cosTheta, 1.8);
 
             vec3 color = mix(tirColor, skyAbove, snellWindow);
-            color += vec3(0.78, 0.94, 0.96) * clamp(splashFoam + boilFoam * 0.7 + lineWakeFoam * 0.55, 0.0, 1.0) * 0.85;
+            color += vec3(0.78, 0.94, 0.96) * clamp(splashFoam + boilFoam * 0.7 + lineWakeFoam * 0.28, 0.0, 1.0) * 0.85;
 
             // Seamless underwater fog blend matching exact underwater background color
             float camDist = length(cameraPosition - vWorldPos);
@@ -1967,7 +1967,7 @@ export class Environment {
     if (len > 1e-4) {
       this.waterUniforms.uLineWakeDir.value.set(dirX / len, dirZ / len);
     }
-    this.waterUniforms.uLineWakeIntensity.value = Math.max(0, Math.min(1.25, intensity));
+    this.waterUniforms.uLineWakeIntensity.value = Math.max(0, Math.min(0.78, intensity));
   }
 
   public spawnTrophyDrips(pos: THREE.Vector3, count = 4): void {

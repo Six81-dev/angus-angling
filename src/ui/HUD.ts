@@ -896,12 +896,14 @@ export class HUD {
     }
 
     // Update kinetic animated callout stage incrementally by callout.id
+    // Suppress while landed so fighting prompts never appear over the trophy fish
     const calloutStage = this.root.querySelector('#callout-stage');
     if (calloutStage) {
-      const nextCid = s.actionCallout?.id ?? 0;
+      const effectiveCallout = s.phase === 'landed' ? null : s.actionCallout;
+      const nextCid = effectiveCallout?.id ?? 0;
       if (nextCid !== this.lastCalloutId) {
         this.lastCalloutId = nextCid;
-        calloutStage.innerHTML = s.actionCallout ? this.renderActionCallout(s.actionCallout) : '';
+        calloutStage.innerHTML = effectiveCallout ? this.renderActionCallout(effectiveCallout) : '';
       }
     }
 

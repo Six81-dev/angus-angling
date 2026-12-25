@@ -1854,6 +1854,9 @@ export class FishSystem {
     }
 
     for (const fish of this.fishes) {
+      if (fish.state === 'landed') {
+        continue;
+      }
       const spec = SPECIES[fish.speciesId];
       fish.stateTimer += dt;
 
@@ -2099,7 +2102,8 @@ export class FishSystem {
       focusFishPos,
       focusFishDist: Number.isFinite(focusFishDist) ? focusFishDist : 99,
       focusFishState,
-      hookedFightPhase: hookedFish ? hookedFish.fightPhase : null,
+      hookedFightPhase:
+        hookedFish && hookedFish.state === 'fight' ? hookedFish.fightPhase : null,
     };
   }
 

@@ -205,32 +205,30 @@ export class LureRenderer {
       ctx.stroke();
     };
 
-    drawArm(-1, 108, 16, 0.42);
-    drawArm(1, 108, 16, 0.42);
-    drawArm(-1, 102, 6.5, 0.92);
-    drawArm(1, 102, 6.5, 0.92);
-    // Inner harmonic ripples
-    drawArm(-1, 62, 5.0, 0.48);
-    drawArm(1, 62, 5.0, 0.48);
-    drawArm(-1, 30, 4.0, 0.28);
-    drawArm(1, 30, 4.0, 0.28);
+    drawArm(-1, 64, 6.0, 0.16);
+    drawArm(1, 64, 6.0, 0.16);
+    drawArm(-1, 58, 2.4, 0.58);
+    drawArm(1, 58, 2.4, 0.58);
+    // Subtle inner ripple
+    drawArm(-1, 32, 1.8, 0.24);
+    drawArm(1, 32, 1.8, 0.24);
 
-    // Bright frothy apex where the taut line slices the river surface
-    const apexGrad = ctx.createRadialGradient(apexX, apexY + 2, 0, apexX, apexY + 2, 22);
-    apexGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-    apexGrad.addColorStop(0.45, 'rgba(235, 249, 255, 0.65)');
+    // Delicate glint where the thin line cuts the river surface
+    const apexGrad = ctx.createRadialGradient(apexX, apexY + 2, 0, apexX, apexY + 2, 10);
+    apexGrad.addColorStop(0, 'rgba(255, 255, 255, 0.62)');
+    apexGrad.addColorStop(0.45, 'rgba(235, 249, 255, 0.28)');
     apexGrad.addColorStop(1, 'rgba(220, 242, 252, 0)');
     ctx.fillStyle = apexGrad;
-    ctx.fillRect(apexX - 24, 0, 48, 40);
+    ctx.fillRect(apexX - 12, 0, 24, 24);
 
-    // Subtle frothy stipple along the V-arms for organic foam texture
-    for (let i = 0; i < 90; i++) {
+    // Fine subtle stipple along the narrow V-arms
+    for (let i = 0; i < 28; i++) {
       const t = Math.random();
       const side = Math.random() > 0.5 ? 1 : -1;
-      const sx = apexX + side * (t * 102 + (Math.random() - 0.5) * 14);
-      const sy = apexY + t * (size - 20) + (Math.random() - 0.5) * 10;
-      const r = 1.5 + Math.random() * 3.8 * (0.4 + t * 0.6);
-      ctx.fillStyle = `rgba(255, 255, 255, ${(1 - t) * 0.45})`;
+      const sx = apexX + side * (t * 58 + (Math.random() - 0.5) * 6);
+      const sy = apexY + t * (size - 20) + (Math.random() - 0.5) * 6;
+      const r = 0.8 + Math.random() * 1.1;
+      ctx.fillStyle = `rgba(255, 255, 255, ${(1 - t) * 0.22})`;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -240,10 +238,10 @@ export class LureRenderer {
     this.lineWakeTex.colorSpace = THREE.SRGBColorSpace;
     this.lineWakeTex.needsUpdate = true;
 
-    const wakeGeo = new THREE.PlaneGeometry(1.85, 3.4);
+    const wakeGeo = new THREE.PlaneGeometry(0.68, 1.45);
     wakeGeo.rotateX(-Math.PI / 2);
     // Shift so canvas top (apex) sits at local (0, 0, 0) and wake trails along +Z
-    wakeGeo.translate(0, 0, 1.7);
+    wakeGeo.translate(0, 0, 0.725);
 
     this.lineWakeMat = new THREE.MeshBasicMaterial({
       map: this.lineWakeTex,
@@ -262,7 +260,7 @@ export class LureRenderer {
     this.lineWakeMesh.renderOrder = 8;
     scene.add(this.lineWakeMesh);
 
-    // 36-particle rooster-tail spray at line-entry apex
+    // 36-particle micro rooster-tail spray at line-entry apex (fast slicing runs only)
     const sSize = 32;
     const sCanvas = document.createElement('canvas');
     sCanvas.width = sSize;
@@ -288,10 +286,10 @@ export class LureRenderer {
     const sMat = new THREE.PointsMaterial({
       color: '#f4fbff',
       map: this.lineSprayTex,
-      size: 0.11,
+      size: 0.055,
       alphaTest: 0.04,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.58,
       depthWrite: false,
     });
     this.lineSprayPoints = new THREE.Points(sGeo, sMat);
@@ -2311,13 +2309,13 @@ export class LureRenderer {
           if (norm > 1e-4) this.smoothWakeDir.divideScalar(norm);
         }
 
-        // Intensity responds to lateral/forward slicing speed, retrieve tension, and twitch impulses
+        // Subtle intensity scaled to thin fishing line slicing through the surface
         const targetIntensity = Math.min(
-          1.15,
+          0.78,
           Math.max(
-            params.retrieveSpeed * 0.72 * params.lineTightness,
-            Math.min(1.0, (sliceSpeed - 0.12) * 0.36) * (0.45 + 0.55 * params.lineTightness),
-            twitch * 0.65
+            params.retrieveSpeed * 0.42 * params.lineTightness,
+            Math.min(0.78, Math.max(0, sliceSpeed - 0.28) * 0.26) * (0.4 + 0.6 * params.lineTightness),
+            twitch * 0.42
           )
         );
         this.smoothWakeIntensity = THREE.MathUtils.lerp(
@@ -2338,15 +2336,15 @@ export class LureRenderer {
         if (this.lineWakeMesh.visible) {
           this.lineWakeMesh.position.set(entryX, 0.055, entryZ);
           this.lineWakeMesh.rotation.y = Math.atan2(-this.smoothWakeDir.x, -this.smoothWakeDir.y);
-          const scaleW = 0.55 + this.smoothWakeIntensity * 0.72;
-          const scaleL = 0.6 + this.smoothWakeIntensity * 0.9;
+          const scaleW = 0.45 + this.smoothWakeIntensity * 0.48;
+          const scaleL = 0.48 + this.smoothWakeIntensity * 0.62;
           this.lineWakeMesh.scale.set(scaleW, 1, scaleL);
-          this.lineWakeMat.opacity = Math.min(0.86, this.smoothWakeIntensity * 0.82);
+          this.lineWakeMat.opacity = Math.min(0.46, this.smoothWakeIntensity * 0.48);
         }
 
-        // Rooster-tail spray droplets right at the cutting line apex
-        if (this.group.visible && (sliceSpeed > 0.9 || params.retrieveSpeed > 0.35)) {
-          const rate = 12 + this.smoothWakeIntensity * 34;
+        // Delicate micro-spray only during fast slicing runs
+        if (this.group.visible && sliceSpeed > 2.4) {
+          const rate = 4 + this.smoothWakeIntensity * 10;
           this.lineSprayAccum += dt * rate;
           const spAttr = this.lineSprayPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
           let sDirty = false;
@@ -2356,13 +2354,13 @@ export class LureRenderer {
             const side = Math.random() > 0.5 ? 1 : -1;
             const rx = -this.smoothWakeDir.y * side;
             const rz = this.smoothWakeDir.x * side;
-            spAttr.setXYZ(i, entryX + rx * 0.05, 0.05, entryZ + rz * 0.05);
-            const spread = 0.45 + Math.random() * 0.9;
-            this.lineSprayVelocities[i * 3] = -this.smoothWakeDir.x * (0.4 + Math.random() * 0.9) + rx * spread;
-            this.lineSprayVelocities[i * 3 + 1] = 0.9 + Math.random() * (1.2 + this.smoothWakeIntensity * 1.1);
-            this.lineSprayVelocities[i * 3 + 2] = -this.smoothWakeDir.y * (0.4 + Math.random() * 0.9) + rz * spread;
+            spAttr.setXYZ(i, entryX + rx * 0.03, 0.04, entryZ + rz * 0.03);
+            const spread = 0.16 + Math.random() * 0.26;
+            this.lineSprayVelocities[i * 3] = -this.smoothWakeDir.x * (0.2 + Math.random() * 0.4) + rx * spread;
+            this.lineSprayVelocities[i * 3 + 1] = 0.35 + Math.random() * 0.55;
+            this.lineSprayVelocities[i * 3 + 2] = -this.smoothWakeDir.y * (0.2 + Math.random() * 0.4) + rz * spread;
             this.lineSprayAges[i] = 0;
-            this.lineSprayLives[i] = 0.24 + Math.random() * 0.22;
+            this.lineSprayLives[i] = 0.2 + Math.random() * 0.18;
             sDirty = true;
           }
           if (sDirty) spAttr.needsUpdate = true;
@@ -2403,7 +2401,7 @@ export class LureRenderer {
     this.lineWakeState.intensity = this.smoothWakeIntensity;
     this.lineWakeState.active = this.smoothWakeIntensity > 0.04;
     if (this.lineWakeState.active && this.group.visible) {
-      this.lineWakeMat.opacity = Math.min(0.86, this.smoothWakeIntensity * 0.82);
+      this.lineWakeMat.opacity = Math.min(0.46, this.smoothWakeIntensity * 0.48);
     } else {
       this.lineWakeMesh.visible = false;
       this.lineWakeMat.opacity = 0;

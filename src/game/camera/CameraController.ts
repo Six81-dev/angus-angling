@@ -90,7 +90,6 @@ export class CameraController {
       isStrike = false,
       fishPos,
       fishBodyLen = 0.8,
-      fishStamina = 1.0,
       fishBreaching,
       fishFightPhase = null,
       tension = 0.4,
@@ -107,7 +106,7 @@ export class CameraController {
     if (mode !== 'fight') {
       this.surfaceCamHold = 0;
     } else if (fishBreaching) {
-      this.surfaceCamHold = 0.92;
+      this.surfaceCamHold = 0.72;
     } else if (this.surfaceCamHold > 0) {
       this.surfaceCamHold = Math.max(0, this.surfaceCamHold - dt);
     }
@@ -231,57 +230,56 @@ export class CameraController {
       if (fishPos.x > 1.8) this.fightSideSign = -1;
       else if (fishPos.x < -1.8) this.fightSideSign = 1;
 
-      const inBoatFightRange =
-        fishPos.z < 14.5 ||
-        fishPos.y > -1.25 ||
-        (fishStamina < 0.5 && fishPos.z < 19.0);
+      const distToBow = Math.hypot(fishPos.x, Math.max(0, fishPos.z - 2.4));
+      const isJumpCloseup =
+        fishBreaching ||
+        this.surfaceCamHold > 0 ||
+        (fishFightPhase === 'surface-surge' && fishPos.y > -0.65);
 
-      if (inBoatFightRange) {
-        // Case A: Bow deck fight view — watch the line V-wake, surface boils, and breaching leaps from the red Lowe!
-        const deckCamX = THREE.MathUtils.clamp(
-          -fishPos.x * 0.14 + this.fightSideSign * 0.55,
-          -1.65,
-          1.65
-        );
+      if (isJumpCloseup) {
+        // Priority 1: Dramatic zoom-in closeup action shot whenever the fish goes to jump at ANY distance!
+        const closeupDist =
+          THREE.MathUtils.clamp(1.65 + fishBodyLen * 1.45, 2.2, 3.9) *
+          Math.min(1.32, portraitBoost);
         this.desiredPos.set(
-          deckCamX,
-          2.28 + boatY + (fishBreaching ? 0.25 : 0),
-          0.15
+          fishPos.x + this.fightSideSign * closeupDist * 0.72,
+          Math.max(0.42, fishPos.y * 0.45 + 0.48) + boatY * 0.2,
+          Math.max(2.6, fishPos.z - closeupDist * 0.7)
         );
         this.desiredLook.set(
           fishPos.x,
-          Math.max(-0.55, fishPos.y) + (fishBreaching ? 0.18 : 0.05),
+          Math.max(0.18, fishPos.y + 0.14),
           fishPos.z
         );
-        lerpRate = fishBreaching ? 7.8 : 6.0;
-        targetFov = fishBreaching ? baseFov - 5 : baseFov - 1;
+        const lookAlpha = 1 - Math.exp(-dt * 20.0);
+        this.currentLook.lerp(this.desiredLook, lookAlpha);
+        const posAlpha = 1 - Math.exp(-dt * 9.5);
+        this.smoothPos.lerp(this.desiredPos, posAlpha);
+        useSpringArm = true;
+        targetFov = fishBreaching ? baseFov - 13 : baseFov - 7;
+      } else if (distToBow < 7.8) {
+        // Priority 2: Bow deck fight view strictly once the fish is close to the boat (~25 ft)
+        const deckCamX = THREE.MathUtils.clamp(
+          -fishPos.x * 0.14 + this.fightSideSign * 0.48,
+          -1.5,
+          1.5
+        );
+        this.desiredPos.set(deckCamX, 2.26 + boatY, 0.15);
+        this.desiredLook.set(
+          fishPos.x,
+          Math.max(-0.45, fishPos.y),
+          fishPos.z
+        );
+        lerpRate = 6.2;
+        targetFov = baseFov - 2;
         if (tension > 0.72 || fishFightPhase === 'power-run') {
           this.trauma = Math.max(
             this.trauma,
             tension > 0.72 ? (tension - 0.72) * 0.42 : 0.12
           );
         }
-      } else if (fishBreaching || this.surfaceCamHold > 0) {
-        // Case B: Far-out breach low-water broadcast angle bursting out to watch airborne leaps & splash plumes!
-        this.desiredPos.set(
-          fishPos.x * 0.38 + this.fightSideSign * 2.55,
-          1.55 + boatY + Math.max(0, fishPos.y * 0.38),
-          Math.max(1.0, fishPos.z - 5.4)
-        );
-        this.desiredLook.set(
-          fishPos.x,
-          fishPos.y + (fishBreaching ? 0.18 : 0.04),
-          fishPos.z
-        );
-        lerpRate = 8.4;
-        const lookAlpha = 1 - Math.exp(-dt * 18.0);
-        this.currentLook.lerp(this.desiredLook, lookAlpha);
-        const posAlpha = 1 - Math.exp(-dt * lerpRate);
-        this.smoothPos.lerp(this.desiredPos, posAlpha);
-        useSpringArm = true;
-        targetFov = fishBreaching ? baseFov - 6 : baseFov - 2;
       } else {
-        // Case C: Anchored underwater fight spring-arm scaled to fish body length & active fight phase
+        // Priority 3: Anchored underwater fight spring-arm scaled to fish body length & active fight phase
         useSpringArm = true;
         if (this.prevMode !== 'fight') {
           this.lureAnchor.copy(fishPos);

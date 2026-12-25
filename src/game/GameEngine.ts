@@ -312,6 +312,7 @@ export class GameEngine {
     art?: SkipperArt,
     duration = 2.2
   ): void {
+    if (this.phase === 'landed' || this.phase === 'title') return;
     this.actionCallout = {
       id: ++this.calloutSeq,
       text,
@@ -800,6 +801,13 @@ export class GameEngine {
     this.cameraMode = 'trophy';
 
     // Stage gleaming fish proud in front of the red Lowe 165 Stinger for 360° showcase inspection
+    fish.state = 'landed';
+    this.actionCallout = null;
+    this.calloutTimer = 0;
+    this.toastMessage = null;
+    this.toastTimer = 0;
+    this.lineWarning = 'none';
+    this.rodAngleQuality = 'neutral';
     this.trophyYaw = Math.PI * 0.5;
     this.trophyDragging = false;
     this.trophyDripTimer = 0;
@@ -1287,7 +1295,7 @@ export class GameEngine {
       presentationTrigger: this.presentationTrigger,
       canStrike: this.strikeCooldown <= 0,
       weather: this.weather,
-      hookedFish: this.hookedFish,
+      hookedFish: this.phase === 'fighting' ? this.hookedFish : null,
       tension: this.tension,
       rodSidePull: activeSidePull,
       rodLift: activeRodLift,
@@ -1309,16 +1317,19 @@ export class GameEngine {
           this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 4.2);
         },
         onBreach: () => {
+          if (this.phase !== 'fighting') return;
           this.triggerSlowMo(0.38, 0.65, 0.18);
           this.sound.playBreachSplash();
           this.pushCallout('AIRBORNE BREACH!', 'breach', 'BOW ROD DOWN!', undefined, 2.2);
         },
         onTailWalk: () => {
+          if (this.phase !== 'fighting') return;
           this.triggerSlowMo(0.45, 0.45, 0.14);
           this.sound.playBreachSplash();
           this.pushCallout('TAIL-WALKING!', 'breach', 'KEEP BOWED!', undefined, 2.0);
         },
         onFightPhaseChange: (fish, nextPhase) => {
+          if (this.phase !== 'fighting') return;
           const prevPhase = this.currentFightPhase;
           this.currentFightPhase = nextPhase;
           if (nextPhase === 'deep-dive') {
@@ -1343,6 +1354,7 @@ export class GameEngine {
           }
         },
         onSurfaceChurn: (x, z, intensity) => {
+          if (this.phase !== 'fighting') return;
           this.env.triggerSurfaceChurn(x, z, intensity);
         },
       },
