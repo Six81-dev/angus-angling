@@ -24,6 +24,9 @@ const hud = new HUD(hudRoot, {
   onTwitch: () => engine.triggerTwitch(),
   onRodStick: (x, y, active) => engine.setRodStick(x, y, active),
   onSpeedDelta: (delta) => engine.setRetrieveSpeedDelta(delta),
+  onAskSkipper: () => engine.askSkipper(),
+  onDismissSkipperTip: () => engine.dismissSkipperTip(),
+  onSkipperAction: (action) => engine.executeSkipperAction(action),
 });
 
 engine = new GameEngine(

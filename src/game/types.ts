@@ -209,6 +209,64 @@ export interface HUDState {
   sonarBottomSamples: number[];
   // UI toast
   toastMessage: string | null;
+  // Fight phase, Skipper Josh live advisor & kinetic callouts
+  fishFightPhase: FishFightPhase | null;
+  skipperTip: SkipperTip | null;
+  skipperHasFreshTip: boolean;
+  actionCallout: ActionCallout | null;
+  weatherBiteNote: string;
+}
+
+export type FishFightPhase =
+  | 'power-run'
+  | 'surface-surge'
+  | 'breach'
+  | 'deep-dive'
+  | 'headshake';
+
+export type SkipperArt = 'portrait' | 'handoff' | 'fight' | 'helm';
+
+export type SkipperTipCategory =
+  | 'cast'
+  | 'reel'
+  | 'lure'
+  | 'weather'
+  | 'spot'
+  | 'fight'
+  | 'catch';
+
+export interface SkipperAction {
+  label: string;
+  kind: 'lure' | 'spot' | 'weather' | 'open-tackle' | 'open-spots';
+  value?: string;
+}
+
+export interface SkipperTip {
+  id: string;
+  category: SkipperTipCategory;
+  title: string;
+  body: string;
+  art: SkipperArt;
+  action?: SkipperAction;
+  urgent?: boolean;
+}
+
+export type CalloutTheme =
+  | 'strike'
+  | 'hooked'
+  | 'breach'
+  | 'dive'
+  | 'run'
+  | 'skill'
+  | 'handoff'
+  | 'cadence';
+
+export interface ActionCallout {
+  id: number;
+  text: string;
+  subtext?: string;
+  theme: CalloutTheme;
+  art?: SkipperArt;
 }
 
 export interface PersistenceState {

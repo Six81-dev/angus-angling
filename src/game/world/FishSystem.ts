@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import {
   FishAIState,
+  FishFightPhase,
   LureId,
   SonarEcho,
   SpeciesId,
   SpotConfig,
+  WeatherPreset,
 } from '../types';
 import { SPECIES } from '../data/species';
+import { WEATHER_ECOLOGY } from '../data/weather';
 import { getFishFinCutout, getFishPBR } from '../utils/AssetTextures';
 import { getRiverbedHeight } from './Environment';
 
@@ -35,6 +38,12 @@ export interface ActiveFish {
   breachVy: number;
   runDir: number;
   bodyLen: number;
+  fightPhase: FishFightPhase;
+  fightPhaseTimer: number;
+  fightPhaseDuration: number;
+  breachCooldown: number;
+  breachCount: number;
+  tailWalkPending: boolean;
 }
 
 export interface FishUpdateCallbacks {
@@ -42,6 +51,9 @@ export interface FishUpdateCallbacks {
   onBreach: (fish: ActiveFish) => void;
   onSplash: (x: number, z: number, amp: number) => void;
   onFollowTurnAway?: (fish: ActiveFish) => void;
+  onFightPhaseChange?: (fish: ActiveFish, phase: FishFightPhase) => void;
+  onTailWalk?: (fish: ActiveFish) => void;
+  onBubbles?: (pos: THREE.Vector3, count: number, spread: number) => void;
 }
 
 interface SpineFinRef {
@@ -1646,7 +1658,24 @@ export class FishSystem {
       breachVy: 0,
       runDir: Math.random() > 0.5 ? 1 : -1,
       bodyLen,
+      fightPhase: 'power-run',
+      fightPhaseTimer: 0,
+      fightPhaseDuration: 2.2,
+      breachCooldown: 1.5,
+      breachCount: 0,
+      tailWalkPending: false,
     };
+  }
+
+  public initFishFight(fish: ActiveFish): void {
+    fish.fightPhase = 'power-run';
+    fish.fightPhaseTimer = 0;
+    fish.fightPhaseDuration = 1.6 + Math.random() * 0.9;
+    fish.breachCooldown = 1.35 + Math.random() * 1.15;
+    fish.breachCount = 0;
+    fish.tailWalkPending = false;
+    fish.breaching = false;
+    fish.breachVy = 0;
   }
 
   public respawnFish(fish: ActiveFish): void {
@@ -1777,6 +1806,7 @@ export class FishSystem {
     presentationScore: number;
     presentationTrigger: number;
     canStrike: boolean;
+    weather?: WeatherPreset;
     hookedFish: ActiveFish | null;
     tension: number;
     rodSidePull: number;
@@ -1790,6 +1820,7 @@ export class FishSystem {
     focusFishPos: THREE.Vector3 | null;
     focusFishDist: number;
     focusFishState: FishAIState | null;
+    hookedFightPhase: FishFightPhase | null;
   } {
     const {
       dt,
@@ -1800,9 +1831,11 @@ export class FishSystem {
       presentationScore,
       presentationTrigger,
       canStrike,
+      weather = 'dawn',
       hookedFish,
       callbacks,
     } = params;
+    const eco = WEATHER_ECOLOGY[weather];
     let followingCount = 0;
     let followingSpecies: string | null = null;
     let curiousCount = 0;
@@ -1839,6 +1872,8 @@ export class FishSystem {
       const bottomY = getRiverbedHeight(fish.position.x, fish.position.z, this.spot.id);
       const minY = Math.min(-0.6, bottomY + 0.42);
       const maxY = -0.58;
+      const weatherTargetDepthM = fish.targetDepthM + eco.depthOffsetM;
+      const weatherMult = eco.speciesMult[fish.speciesId] * eco.aggressionMult;
 
       if (fish.state === 'spooked') {
         const speed = spec.speedMs * 1.6;
@@ -1901,7 +1936,8 @@ export class FishSystem {
                 depthMatch *
                 distFalloff *
                 (0.25 + presentationScore * 0.85 + presentationTrigger * 0.75) *
-                spec.aggression;
+                spec.aggression *
+                weatherMult;
               fish.interest += stimulus * dt * 0.62;
               if (fish.interest > 0.85) {
                 fish.state = 'curious';
@@ -1911,7 +1947,7 @@ export class FishSystem {
           } else {
             fish.interest = Math.max(0, fish.interest - dt * 0.3);
           }
-          this.stepPatrol(fish, dt, spec.speedMs * 0.48, minY, maxY);
+          this.stepPatrol(fish, dt, spec.speedMs * 0.48, minY, maxY, weatherTargetDepthM);
         } else if (fish.state === 'curious') {
           curiousCount++;
           // Turn and swim smoothly toward the moving lure while checking presentation cadence
@@ -1975,11 +2011,12 @@ export class FishSystem {
             fish.interest = Math.min(1.0, fish.interest + dt * 0.25);
           }
 
-          // Earned strike trigger (no forced timeout strike!)
+          // Earned strike trigger boosted by live time-of-day/weather ecology
           const strikeChancePerSec =
             (0.14 + presentationScore * 0.34 + presentationTrigger * 0.72) *
             affinity *
-            spec.aggression;
+            spec.aggression *
+            weatherMult;
           if (
             canStrike &&
             fish.stateTimer > 1.05 &&
@@ -2019,7 +2056,7 @@ export class FishSystem {
           fish.state = 'patrol';
           fish.interest = 0;
         }
-        this.stepPatrol(fish, dt, spec.speedMs * 0.44, minY, maxY);
+        this.stepPatrol(fish, dt, spec.speedMs * 0.44, minY, maxY, weatherTargetDepthM);
       }
 
       const rig = this.rigs.get(fish.id);
@@ -2061,6 +2098,7 @@ export class FishSystem {
       focusFishPos,
       focusFishDist: Number.isFinite(focusFishDist) ? focusFishDist : 99,
       focusFishState,
+      hookedFightPhase: hookedFish ? hookedFish.fightPhase : null,
     };
   }
 
@@ -2069,7 +2107,8 @@ export class FishSystem {
     dt: number,
     speed: number,
     minY: number,
-    maxY: number
+    maxY: number,
+    targetDepthM: number
   ): void {
     const toCenter = this.tempVec.copy(fish.patrolCenter).sub(fish.position);
     toCenter.y = 0;
@@ -2083,15 +2122,27 @@ export class FishSystem {
 
     fish.position.x += Math.sin(fish.headingYaw) * speed * dt;
     fish.position.z += Math.cos(fish.headingYaw) * speed * dt;
-    // Gentle current drift correction
+    // Gentle depth shift responding to real time-of-day/weather ecology
     fish.position.y = THREE.MathUtils.lerp(
       fish.position.y,
-      THREE.MathUtils.clamp(-fish.targetDepthM, minY, maxY),
+      THREE.MathUtils.clamp(-targetDepthM, minY, maxY),
       dt * 0.8
     );
 
     fish.swimPhase += dt * (4.6 + speed * 2.1);
     this.animateBodyUndulation(fish, 0.45, 0.0);
+  }
+
+  private setFightPhase(
+    fish: ActiveFish,
+    phase: FishFightPhase,
+    duration: number,
+    callbacks: FishUpdateCallbacks
+  ): void {
+    fish.fightPhase = phase;
+    fish.fightPhaseTimer = 0;
+    fish.fightPhaseDuration = duration;
+    callbacks.onFightPhaseChange?.(fish, phase);
   }
 
   private updateFightFish(
@@ -2107,81 +2158,183 @@ export class FishSystem {
     const boatBow = new THREE.Vector3(0, -0.5, 2.5);
     const toBoat = boatBow.clone().sub(fish.position);
     const dist = Math.hypot(toBoat.x, toBoat.z);
-
-    // Periodic direction reversals & aggressive headshakes
-    if (Math.random() < dt * 0.65) {
-      fish.runDir *= -1;
-    }
-
+    const bottomY = getRiverbedHeight(fish.position.x, fish.position.z, this.spot.id);
     const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
-    // fish.runDir > 0 swims toward +X (screen left), so pulling right (rodSidePull > 0) counters it
+
+    fish.fightPhaseTimer += dt;
+    fish.breachCooldown = Math.max(0, fish.breachCooldown - dt);
+
+    // Phase-driven action choreography: power-run -> surface-surge -> breach (with tail-walk) -> deep-dive -> headshake
     const counterFactor = rodSidePull * fish.runDir > 0.25 ? 0.56 : 1.0;
-    const runStrength = spec.fightPower * (0.42 + staminaPct * 0.85) * counterFactor;
+    const baseRun = spec.fightPower * (0.42 + staminaPct * 0.85) * counterFactor;
+    let runStrength = baseRun;
 
-    // Lateral arcing dart + outward pull when fish has stamina
     const awayYaw = Math.atan2(-toBoat.x, -toBoat.z);
-    const lateralYaw = awayYaw + fish.runDir * (0.85 + Math.sin(fish.stateTimer * 1.7) * 0.25);
+    const towardYaw = Math.atan2(toBoat.x, toBoat.z);
+    let lateralYaw = awayYaw + fish.runDir * (0.85 + Math.sin(fish.stateTimer * 1.7) * 0.25);
 
-    // Reeling or lifting/pumping rod brings fish inward faster
     const liftPump = rodLift > 0.2 ? rodLift * 0.85 : 0;
-    const pullTowardBoat = isReeling
+    let pullTowardBoat = isReeling
       ? 1.85 + tension * 1.45 + liftPump - runStrength * 0.55
       : liftPump * 0.6 - runStrength * 0.85;
-    const towardYaw = Math.atan2(toBoat.x, toBoat.z);
 
-    fish.position.x += (Math.sin(lateralYaw) * runStrength * 1.35 + Math.sin(towardYaw) * pullTowardBoat - rodSidePull * 1.65) * dt;
-    fish.position.z += (Math.cos(lateralYaw) * runStrength * 1.35 + Math.cos(towardYaw) * pullTowardBoat) * dt;
-    fish.position.z = Math.max(2.9, Math.min(44, fish.position.z));
-
-    // Aerial breach jumps for Smallmouth Bass, Muskie & Pickerel!
-    if (fish.breaching) {
-      fish.breachVy -= 11.2 * dt;
+    if (fish.fightPhase === 'breach' || fish.breaching) {
+      // Airborne leap / tail-walking bounce!
+      fish.breachVy -= 11.4 * dt;
       fish.position.y += fish.breachVy * dt;
-      if (fish.position.y <= -0.75 && fish.breachVy < 0) {
-        fish.position.y = -0.75;
-        fish.breaching = false;
-        callbacks.onSplash(fish.position.x, fish.position.z, 1.35);
+      runStrength = baseRun * 0.72;
+      pullTowardBoat *= 0.6;
+
+      if (fish.position.y <= -0.18 && fish.breachVy < 0) {
+        callbacks.onSplash(fish.position.x, fish.position.z, 1.55);
+        callbacks.onBubbles?.(fish.position, 24, 0.75);
+
+        if (fish.tailWalkPending && staminaPct > 0.14) {
+          fish.tailWalkPending = false;
+          fish.position.y = -0.14;
+          fish.breachVy = 4.2 + Math.random() * 0.9;
+          fish.runDir *= Math.random() > 0.45 ? -1 : 1;
+          callbacks.onTailWalk?.(fish);
+          callbacks.onSplash(fish.position.x, fish.position.z, 1.35);
+        } else {
+          fish.position.y = -0.62;
+          fish.breaching = false;
+          this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+        }
+      }
+    } else if (fish.fightPhase === 'surface-surge') {
+      // Rocket up toward the surface Snell's window before exploding airborne!
+      runStrength = baseRun * 1.2;
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, -0.22, Math.min(1, dt * 5.2));
+      if (Math.random() < dt * 16) {
+        callbacks.onBubbles?.(fish.position, 4, 0.35);
+      }
+      if (fish.position.y >= -0.42 || fish.fightPhaseTimer >= 0.65) {
+        fish.breaching = true;
+        fish.breachVy = 5.9 + Math.random() * 1.7;
+        fish.breachCount++;
+        fish.breachCooldown = 2.8 + Math.random() * 2.2;
+        const canTailWalk =
+          fish.speciesId === 'smallmouth' ||
+          fish.speciesId === 'muskie' ||
+          fish.speciesId === 'pickerel';
+        fish.tailWalkPending = canTailWalk && Math.random() < 0.38;
+        this.setFightPhase(fish, 'breach', 2.0, callbacks);
+        callbacks.onBreach(fish);
+        callbacks.onSplash(fish.position.x, fish.position.z, 1.45);
+      }
+    } else if (fish.fightPhase === 'deep-dive') {
+      // Sound hard toward riverbed cobble & boulders; pump Rod Stick UP to break its hold!
+      runStrength = baseRun * 0.95;
+      pullTowardBoat -= 0.45 * (rodLift > 0.25 ? 0.35 : 1.0);
+      const diveTargetY = THREE.MathUtils.clamp(bottomY + 0.55 + liftPump * 1.35, bottomY + 0.45, -0.75);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, diveTargetY, Math.min(1, dt * 3.4));
+      if (Math.random() < dt * 11) {
+        callbacks.onBubbles?.(fish.position, 3, 0.32);
+      }
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        if (
+          fish.breachCooldown <= 0 &&
+          staminaPct > 0.16 &&
+          dist > 4.5 &&
+          dist < 30 &&
+          Math.random() < Math.min(0.88, spec.jumpPropensity * 1.15 + 0.18)
+        ) {
+          this.setFightPhase(fish, 'surface-surge', 0.75, callbacks);
+        } else {
+          fish.runDir *= Math.random() > 0.35 ? -1 : 1;
+          this.setFightPhase(fish, 'power-run', 1.8 + Math.random() * 1.0, callbacks);
+        }
+      }
+    } else if (fish.fightPhase === 'headshake') {
+      // Violent side-to-side thrashing mid-water testing rod counter-angles
+      runStrength = baseRun * 1.1;
+      if (Math.random() < dt * 1.9) {
+        fish.runDir *= -1;
+      }
+      const targetY = THREE.MathUtils.clamp(-1.45 + liftPump * 0.9, bottomY + 0.5, -0.68);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, Math.min(1, dt * 2.8));
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        if (
+          fish.breachCooldown <= 0 &&
+          staminaPct > 0.16 &&
+          dist > 4.5 &&
+          dist < 30 &&
+          Math.random() < Math.min(0.88, spec.jumpPropensity * 1.15 + 0.18)
+        ) {
+          this.setFightPhase(fish, 'surface-surge', 0.75, callbacks);
+        } else {
+          this.setFightPhase(fish, 'power-run', 1.8 + Math.random() * 1.0, callbacks);
+        }
       }
     } else {
-      const bottomY = getRiverbedHeight(fish.position.x, fish.position.z, this.spot.id);
-      const liftBias = rodLift > 0.2 ? rodLift * 1.15 : 0;
+      // 'power-run': blistering lateral sprint peeling drag off the reel!
+      runStrength = baseRun * 1.65;
+      if (Math.random() < dt * 0.45) {
+        fish.runDir *= -1;
+      }
+      if (Math.random() < dt * 10) {
+        callbacks.onBubbles?.(fish.position, 2, 0.28);
+      }
       const baseTargetY =
         fish.speciesId === 'sturgeon'
           ? Math.min(-0.85, bottomY + 0.65)
           : dist < 8
             ? -0.95
-            : THREE.MathUtils.clamp(-1.8 - Math.sin(fish.stateTimer * 1.6) * 0.75, bottomY + 0.5, -0.7);
-      const targetY = THREE.MathUtils.clamp(baseTargetY + liftBias, bottomY + 0.45, -0.68);
-      fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, dt * (2.2 + (rodLift > 0.2 ? 0.9 : 0)));
+            : THREE.MathUtils.clamp(-1.6 - Math.sin(fish.stateTimer * 1.6) * 0.65, bottomY + 0.5, -0.7);
+      const targetY = THREE.MathUtils.clamp(baseTargetY + liftPump * 1.05, bottomY + 0.45, -0.68);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, Math.min(1, dt * 2.5));
 
-      // Chance to explode out of the river surface!
-      if (
-        staminaPct > 0.25 &&
-        dist > 6 &&
-        dist < 28 &&
-        Math.random() < spec.jumpPropensity * 0.14 * dt
-      ) {
-        fish.breaching = true;
-        fish.breachVy = 5.4 + Math.random() * 1.4;
-        callbacks.onBreach(fish);
-        callbacks.onSplash(fish.position.x, fish.position.z, 1.25);
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        if (
+          fish.breachCooldown <= 0 &&
+          staminaPct > 0.16 &&
+          dist > 4.5 &&
+          dist < 30 &&
+          Math.random() < Math.min(0.88, spec.jumpPropensity * 1.15 + 0.18)
+        ) {
+          this.setFightPhase(fish, 'surface-surge', 0.75, callbacks);
+        } else if (Math.random() < 0.5) {
+          this.setFightPhase(fish, 'headshake', 1.4 + Math.random() * 0.8, callbacks);
+        } else {
+          this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+        }
       }
     }
 
+    lateralYaw = awayYaw + fish.runDir * (0.85 + Math.sin(fish.stateTimer * 1.7) * 0.25);
+    fish.position.x +=
+      (Math.sin(lateralYaw) * runStrength * 1.35 +
+        Math.sin(towardYaw) * pullTowardBoat -
+        rodSidePull * 1.65) *
+      dt;
+    fish.position.z +=
+      (Math.cos(lateralYaw) * runStrength * 1.35 + Math.cos(towardYaw) * pullTowardBoat) * dt;
+    fish.position.z = Math.max(2.9, Math.min(44, fish.position.z));
+
+    const shakeMult = fish.fightPhase === 'headshake' ? 1.6 : 1.0;
     fish.headingYaw = lerpAngle(
       fish.headingYaw,
-      lateralYaw + Math.sin(fish.stateTimer * spec.headshakeFreq) * 0.3,
-      dt * 7.5
+      lateralYaw + Math.sin(fish.stateTimer * spec.headshakeFreq * shakeMult) * (fish.fightPhase === 'headshake' ? 0.52 : 0.3),
+      dt * (fish.fightPhase === 'headshake' ? 11.5 : 7.5)
     );
     fish.swimPhase += dt * (15 + runStrength * 6);
-    this.animateBodyUndulation(fish, 1.6, 0.85);
+    this.animateBodyUndulation(fish, fish.fightPhase === 'headshake' ? 1.85 : 1.6, 0.85);
 
     const rig = this.rigs.get(fish.id);
     fish.mesh.position.copy(fish.position);
     fish.mesh.rotation.set(
-      fish.breaching ? -fish.breachVy * 0.12 : 0,
+      fish.breaching
+        ? -fish.breachVy * 0.14
+        : fish.fightPhase === 'surface-surge'
+          ? -0.45
+          : fish.fightPhase === 'deep-dive'
+            ? 0.36
+            : 0,
       fish.headingYaw + (rig ? rig.headCounterYaw : 0),
-      fish.breaching ? Math.sin(fish.stateTimer * 14) * 0.45 : Math.sin(fish.stateTimer * 8) * 0.22
+      fish.breaching
+        ? Math.sin(fish.stateTimer * 22) * 0.65
+        : Math.sin(fish.stateTimer * (fish.fightPhase === 'headshake' ? 14 : 8)) * 0.24
     );
   }
 

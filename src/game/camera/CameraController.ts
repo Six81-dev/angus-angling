@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CameraMode, SpotId } from '../types';
+import { CameraMode, FishFightPhase, SpotId } from '../types';
 import { getRiverbedHeight } from '../world/Environment';
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -28,6 +28,7 @@ export class CameraController {
   private currentFov = 56;
   private trauma = 0;
   private fightSideSign = 1;
+  private surfaceCamHold = 0;
 
   // Scratch vectors (zero per-frame GC allocation)
   private tmpVecA = new THREE.Vector3();
@@ -67,6 +68,7 @@ export class CameraController {
     fishPos: THREE.Vector3 | null;
     fishBodyLen?: number;
     fishBreaching: boolean;
+    fishFightPhase?: FishFightPhase | null;
     tension?: number;
     onCrossSurface: (submerged: boolean) => void;
   }): { isUnderwater: boolean } {
@@ -88,6 +90,7 @@ export class CameraController {
       fishPos,
       fishBodyLen = 0.8,
       fishBreaching,
+      fishFightPhase = null,
       tension = 0.4,
     } = params;
 
@@ -98,6 +101,14 @@ export class CameraController {
     let lerpRate = 4.6;
     let targetFov = baseFov;
     let useSpringArm = false;
+
+    if (mode !== 'fight') {
+      this.surfaceCamHold = 0;
+    } else if (fishBreaching) {
+      this.surfaceCamHold = 0.92;
+    } else if (this.surfaceCamHold > 0) {
+      this.surfaceCamHold = Math.max(0, this.surfaceCamHold - dt);
+    }
 
     if (mode === 'title') {
       // Hero orbital showcase framing the red Lowe 165 Stinger & Bill Thorpe Walking Bridge
@@ -218,39 +229,57 @@ export class CameraController {
       if (fishPos.x > 1.8) this.fightSideSign = -1;
       else if (fishPos.x < -1.8) this.fightSideSign = 1;
 
-      if (fishBreaching || fishPos.z < 5.6) {
-        // Low dramatic surface hero angle looking up at the airborne fish!
+      if (fishBreaching || this.surfaceCamHold > 0 || fishPos.z < 5.6) {
+        // Low dramatic surface broadcast angle bursting out to watch airborne leaps & splash plumes!
         this.desiredPos.set(
-          fishPos.x * 0.32 + this.fightSideSign * 2.4,
-          1.7 + boatY,
-          Math.max(0.8, fishPos.z - 5.2)
+          fishPos.x * 0.38 + this.fightSideSign * 2.55,
+          1.55 + boatY + Math.max(0, fishPos.y * 0.38),
+          Math.max(1.0, fishPos.z - 5.4)
         );
-        this.desiredLook.copy(fishPos);
-        lerpRate = 7.2;
+        this.desiredLook.set(
+          fishPos.x,
+          fishPos.y + (fishBreaching ? 0.18 : 0.04),
+          fishPos.z
+        );
+        lerpRate = 8.4;
         const lookAlpha = 1 - Math.exp(-dt * 18.0);
         this.currentLook.lerp(this.desiredLook, lookAlpha);
         const posAlpha = 1 - Math.exp(-dt * lerpRate);
         this.smoothPos.lerp(this.desiredPos, posAlpha);
         useSpringArm = true;
-        targetFov = baseFov - 5;
+        targetFov = fishBreaching ? baseFov - 6 : baseFov - 2;
       } else {
-        // Anchored underwater fight spring-arm scaled to fish body length & portrait aspect
+        // Anchored underwater fight spring-arm scaled to fish body length & active fight phase
         useSpringArm = true;
         if (this.prevMode !== 'fight') {
           this.lureAnchor.copy(fishPos);
           this.smoothOffset.copy(this.smoothPos).sub(fishPos);
         }
+        // Plunge swiftly back below the surface right after a surface breach hold ends
+        if (this.smoothPos.y > -0.15) {
+          this.smoothOffset.y = Math.min(this.smoothOffset.y, -0.45);
+        }
         const anchorAlpha = 1 - Math.exp(-dt * 16.0);
         this.lureAnchor.lerp(fishPos, anchorAlpha);
 
+        const phaseDistMult = fishFightPhase === 'deep-dive' ? 1.12 : 1.0;
+        const phaseOffsetY =
+          fishFightPhase === 'surface-surge'
+            ? -0.55
+            : fishFightPhase === 'deep-dive'
+              ? 0.55
+              : 0.28;
+
         const fightDist =
-          Math.max(3.35, 2.75 + fishBodyLen * 1.45) * Math.min(1.42, portraitBoost);
+          Math.max(3.35, 2.75 + fishBodyLen * 1.45) *
+          Math.min(1.42, portraitBoost) *
+          phaseDistMult;
         const desiredOffset = this.tmpVecA.set(
           this.fightSideSign * fightDist * 0.76,
-          0.28,
+          phaseOffsetY,
           -fightDist * 0.65
         );
-        const offsetAlpha = 1 - Math.exp(-dt * 4.2);
+        const offsetAlpha = 1 - Math.exp(-dt * (this.smoothPos.y > -0.15 ? 7.8 : 4.2));
         this.smoothOffset.lerp(desiredOffset, offsetAlpha);
         this.smoothPos.copy(this.lureAnchor).add(this.smoothOffset);
         this.smoothPos.z = Math.max(3.4, this.smoothPos.z);
@@ -262,10 +291,16 @@ export class CameraController {
         const lookAlpha = 1 - Math.exp(-dt * 16.0);
         this.currentLook.lerp(this.desiredLook, lookAlpha);
 
-        targetFov = baseFov + tension * 6.0;
-        // Subtle drag-scream rumble when pushing critical tension
-        if (tension > 0.72) {
-          this.trauma = Math.max(this.trauma, (tension - 0.72) * 0.45);
+        targetFov =
+          baseFov +
+          tension * 6.0 +
+          (fishFightPhase === 'power-run' ? 4.5 : 0);
+        // Subtle drag-scream rumble when pushing critical tension or blistering power run
+        if (tension > 0.72 || fishFightPhase === 'power-run') {
+          this.trauma = Math.max(
+            this.trauma,
+            tension > 0.72 ? (tension - 0.72) * 0.5 : 0.14
+          );
         }
       }
     } else if (mode === 'trophy' && fishPos) {

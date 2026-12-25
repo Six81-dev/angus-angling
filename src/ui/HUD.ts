@@ -1,4 +1,13 @@
-import { HUDState, LureId, SpotId, WeatherPreset } from '../game/types';
+import {
+  ActionCallout,
+  HUDState,
+  LureId,
+  SkipperAction,
+  SkipperArt,
+  SkipperTip,
+  SpotId,
+  WeatherPreset,
+} from '../game/types';
 import { SPOTS, SPOT_LIST } from '../game/data/spots';
 import { LURES, LURE_LIST } from '../game/data/lures';
 import { SPECIES, TRIPLE_CROWN_SPECIES } from '../game/data/species';
@@ -16,7 +25,17 @@ export interface HUDCallbacks {
   onTwitch: () => void;
   onRodStick: (x: number, y: number, active: boolean) => void;
   onSpeedDelta: (delta: number) => void;
+  onAskSkipper: () => void;
+  onDismissSkipperTip: () => void;
+  onSkipperAction: (action: SkipperAction) => void;
 }
+
+const SKIPPER_ART_SRC: Record<SkipperArt, string> = {
+  portrait: './textures/skipper_josh_caricature.png',
+  handoff: './textures/skipper_josh_handoff.png',
+  fight: './textures/skipper_josh_fight.png',
+  helm: './textures/skipper_josh_helm.png',
+};
 
 type DrawerMode = 'none' | 'tackle' | 'spots' | 'livewell' | 'controls';
 
@@ -50,6 +69,8 @@ export class HUD {
   private lastState: HUDState | null = null;
   private sonarCanvas: HTMLCanvasElement | null = null;
   private lastKeySig = '';
+  private lastSkipperTipId = '';
+  private lastCalloutId = 0;
 
   // Persistent control interaction state (never disrupted by 20Hz ticks)
   private reelPointerId: number | null = null;
@@ -78,6 +99,12 @@ export class HUD {
     this.root.addEventListener('pointerup', this.handlePointerUpOrCancel);
     this.root.addEventListener('pointercancel', this.handlePointerUpOrCancel);
     window.addEventListener('keydown', this.handleHotkey);
+
+    // Preload all Skipper Josh illustrated medallions so handoff/fight/helm cards appear instantaneously
+    for (const src of Object.values(SKIPPER_ART_SRC)) {
+      const img = new Image();
+      img.src = src;
+    }
   }
 
   private handleDelegatedClick = (e: MouseEvent): void => {
@@ -105,6 +132,31 @@ export class HUD {
     }
     if (target.closest('#btn-cam-toggle')) {
       this.callbacks.onToggleCamera();
+      return;
+    }
+    if (target.closest('#btn-skipper-ask')) {
+      this.callbacks.onAskSkipper();
+      return;
+    }
+    if (target.closest('#btn-skipper-dismiss')) {
+      this.callbacks.onDismissSkipperTip();
+      return;
+    }
+    const skipperActionBtn = target.closest('[data-skipper-action]') as HTMLElement | null;
+    if (skipperActionBtn) {
+      const kind = skipperActionBtn.dataset.skipperAction as SkipperAction['kind'];
+      const value = skipperActionBtn.dataset.skipperValue || undefined;
+      if (kind === 'open-tackle') {
+        this.drawer = 'tackle';
+        this.callbacks.onDismissSkipperTip();
+        if (this.lastState) this.render(this.lastState, true);
+      } else if (kind === 'open-spots') {
+        this.drawer = 'spots';
+        this.callbacks.onDismissSkipperTip();
+        if (this.lastState) this.render(this.lastState, true);
+      } else {
+        this.callbacks.onSkipperAction({ label: skipperActionBtn.textContent || '', kind, value });
+      }
       return;
     }
     if (target.closest('#btn-mute')) {
@@ -279,6 +331,8 @@ export class HUD {
     } else if (e.code === 'KeyL') {
       this.drawer = this.drawer === 'livewell' ? 'none' : 'livewell';
       this.render(this.lastState, true);
+    } else if (e.code === 'KeyG') {
+      this.callbacks.onAskSkipper();
     } else if (e.code === 'KeyH') {
       this.drawer = this.drawer === 'controls' ? 'none' : 'controls';
       this.render(this.lastState, true);
@@ -290,20 +344,19 @@ export class HUD {
 
   public triggerUnderwaterTransition(submerged: boolean): void {
     this.lensEl.classList.toggle('active', submerged);
-    this.flashEl.classList.remove('pulse');
+    this.flashEl.classList.remove('pulse', 'emerge', 'dive');
     void this.flashEl.offsetWidth;
-    this.flashEl.classList.add('pulse');
+    this.flashEl.classList.add('pulse', submerged ? 'dive' : 'emerge');
   }
 
   public render(state: HUDState, force = false): void {
     this.lastState = state;
     this.lensEl.classList.toggle('active', state.isUnderwater);
 
-    // Full chrome rebuild ONLY on discrete UI changes so REEL & THUMB STICK never lose pointer capture!
+    // Full chrome rebuild ONLY on discrete UI changes so REEL, THUMB STICK & TIP ANIMATIONS never disrupt!
     const chromeSig = [
       state.phase === 'title' ? 'title' : 'game',
       state.phase === 'landed' ? (state.currentCatch?.id ?? 'landed') : 'noland',
-      state.isUnderwater ? 1 : 0,
       state.spotId,
       state.weather,
       state.lureId,
@@ -315,6 +368,8 @@ export class HUD {
 
     if (chromeSig !== this.lastKeySig || force) {
       this.lastKeySig = chromeSig;
+      this.lastSkipperTipId = '';
+      this.lastCalloutId = 0;
       this.rebuildDom(state);
     }
 
@@ -626,6 +681,12 @@ export class HUD {
 
       <!-- Top-Right: Single Integrated Brass Utility Strip -->
       <div class="maritime-panel hud-top-right hud-interactive">
+        <button id="btn-skipper-ask" class="util-btn skipper-util-btn" title="Ask Skipper Josh for a Tip (G)" aria-label="Ask Skipper Josh">
+          <img src="./textures/skipper_josh_caricature.png" alt="" class="util-skipper-icon" />
+          <span>Skipper</span>
+          <span id="skipper-dot" class="skipper-dot"></span>
+        </button>
+        <span class="util-sep"></span>
         <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
         <span class="util-sep"></span>
         <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span></button>
@@ -636,6 +697,8 @@ export class HUD {
         <button id="btn-help" class="util-btn" title="Controls (H)">?</button>
       </div>
 
+      <div id="skipper-tip-slot" class="skipper-tip-slot"></div>
+      <div id="callout-stage" class="callout-stage" aria-live="polite"></div>
       <div id="hud-toast-slot"></div>
 
       <!-- Bottom-Left: Integrated Baitcaster REEL Button Dock + Collapsible Brass Sonar -->
@@ -799,12 +862,48 @@ export class HUD {
       if (depthEl.textContent !== txt) depthEl.textContent = txt;
     }
 
-    // Toast slot
+    // Sync camera Dive/Deck button without rebuilding the persistent HUD chrome
+    const camBtn = this.root.querySelector('#btn-cam-toggle');
+    if (camBtn) {
+      camBtn.classList.toggle('active', s.isUnderwater);
+      const nextCamHtml = `${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span>`;
+      if (camBtn.innerHTML !== nextCamHtml) camBtn.innerHTML = nextCamHtml;
+    }
+
+    // Pulse dot on Skipper button when fresh advice is ready
+    const skipperDot = this.root.querySelector('#skipper-dot');
+    if (skipperDot) {
+      skipperDot.classList.toggle('live', s.skipperHasFreshTip);
+    }
+
+    // Update Skipper Josh tip card incrementally by tip.id so entrance animation runs cleanly ONCE
+    const tipSlot = this.root.querySelector('#skipper-tip-slot');
+    if (tipSlot) {
+      const nextId = s.skipperTip?.id ?? '';
+      if (nextId !== this.lastSkipperTipId) {
+        this.lastSkipperTipId = nextId;
+        tipSlot.innerHTML = s.skipperTip ? this.renderSkipperTip(s.skipperTip) : '';
+      }
+    }
+
+    // Update kinetic animated callout stage incrementally by callout.id
+    const calloutStage = this.root.querySelector('#callout-stage');
+    if (calloutStage) {
+      const nextCid = s.actionCallout?.id ?? 0;
+      if (nextCid !== this.lastCalloutId) {
+        this.lastCalloutId = nextCid;
+        calloutStage.innerHTML = s.actionCallout ? this.renderActionCallout(s.actionCallout) : '';
+      }
+    }
+
+    // Toast slot (suppress duplicate toast on narrow mobile when an urgent Skipper card is showing)
     const toastSlot = this.root.querySelector('#hud-toast-slot');
     if (toastSlot) {
-      const desiredToast = s.toastMessage
-        ? `<div class="hud-toast">${escapeHtml(s.toastMessage)}</div>`
-        : '';
+      const suppressToast = Boolean(s.skipperTip?.urgent) && window.innerWidth <= 760;
+      const desiredToast =
+        s.toastMessage && !suppressToast
+          ? `<div class="hud-toast">${escapeHtml(s.toastMessage)}</div>`
+          : '';
       if (toastSlot.innerHTML !== desiredToast) toastSlot.innerHTML = desiredToast;
     }
 
@@ -826,6 +925,17 @@ export class HUD {
     } else if (s.phase === 'strike') {
       centerHtml = `<div class="strike-pill">STRIKE · ${s.strikeSpeciesName ?? 'FISH ON'}!</div>`;
     } else if (s.phase === 'fighting') {
+      const phaseTag = s.fishBreaching
+        ? 'AIRBORNE'
+        : s.fishFightPhase === 'deep-dive'
+          ? 'DIVING'
+          : s.fishFightPhase === 'power-run'
+            ? 'RUNNING'
+            : s.fishFightPhase === 'surface-surge'
+              ? 'SURGING!'
+              : s.fishFightPhase === 'headshake'
+                ? 'SHAKING'
+                : 'FIGHTING';
       const badge =
         s.rodAngleQuality === 'counter'
           ? 'COUNTER ANGLE!'
@@ -837,13 +947,15 @@ export class HUD {
                 ? 'HIGH TENSION!'
                 : s.lineWarning === 'slack'
                   ? 'KEEP TAUT'
-                  : 'SWEET SPOT';
+                  : phaseTag;
       const badgeColor =
         s.rodAngleQuality !== 'neutral'
           ? '#ecc46e'
           : s.lineWarning === 'critical' || s.lineWarning === 'high'
             ? '#ef4444'
-            : '#57c7bb';
+            : s.fishBreaching
+              ? '#7ce8ff'
+              : '#57c7bb';
       centerHtml = `
         <div class="maritime-panel fight-ribbon">
           <div class="bar-label-row">
@@ -854,7 +966,7 @@ export class HUD {
             <div class="bar-fill stamina" style="width:${Math.round(s.fishStamina * 100)}%"></div>
           </div>
           <div class="bar-label-row" style="margin-bottom:0;">
-            <span style="color:var(--parchment-muted)">Stamina</span>
+            <span style="color:var(--parchment-muted)">${phaseTag}</span>
             <span style="color:var(--brass-bright)">Drag ${Math.round(s.dragSetting * 100)}%</span>
           </div>
         </div>
@@ -887,6 +999,47 @@ export class HUD {
     }
   }
 
+  private renderSkipperTip(tip: SkipperTip): string {
+    const src = SKIPPER_ART_SRC[tip.art];
+    const catLabel = tip.category.toUpperCase();
+    const actionHtml = tip.action
+      ? `<button class="skipper-action-btn" data-skipper-action="${tip.action.kind}" ${tip.action.value ? `data-skipper-value="${escapeHtml(tip.action.value)}"` : ''}>${escapeHtml(tip.action.label)}</button>`
+      : '';
+    return `
+      <aside class="maritime-panel skipper-tip-card hud-interactive ${tip.urgent ? 'urgent' : ''}" role="status" aria-live="polite">
+        <img src="${src}" alt="Skipper Josh" class="skipper-tip-medallion" />
+        <div class="skipper-tip-content">
+          <div class="skipper-tip-header">
+            <span class="skipper-tip-tag">SKIPPER JOSH · ${catLabel}</span>
+            <button id="btn-skipper-dismiss" class="skipper-dismiss-btn" aria-label="Dismiss tip" title="Dismiss">×</button>
+          </div>
+          <div class="skipper-tip-title">${escapeHtml(tip.title)}</div>
+          <div class="skipper-tip-body">${escapeHtml(tip.body)}</div>
+          ${actionHtml ? `<div class="skipper-tip-actions">${actionHtml}</div>` : ''}
+        </div>
+      </aside>
+    `;
+  }
+
+  private renderActionCallout(c: ActionCallout): string {
+    const badgeHtml = c.art
+      ? `<img src="${SKIPPER_ART_SRC[c.art]}" alt="" class="callout-art-badge" />`
+      : '';
+    return `
+      <div class="action-callout theme-${c.theme}">
+        <div class="callout-ring"></div>
+        <div class="callout-slash"></div>
+        <div class="callout-inner">
+          ${badgeHtml}
+          <div class="callout-text-wrap">
+            <div class="callout-text">${escapeHtml(c.text)}</div>
+            ${c.subtext ? `<div class="callout-subtext">${escapeHtml(c.subtext)}</div>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderDrawer(s: HUDState): string {
     if (this.drawer === 'tackle') {
       return `
@@ -895,6 +1048,10 @@ export class HUD {
             <div class="drawer-header">
               <div class="drawer-title">Tackle Box</div>
               <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
+            </div>
+            <div class="weather-forecast-banner">
+              <span class="forecast-tag">${WEATHER_ICON[s.weather]} ${s.weather.toUpperCase()}</span>
+              <span>${escapeHtml(s.weatherBiteNote)}</span>
             </div>
             <div class="drawer-body drawer-grid-2">
               ${LURE_LIST.map((l) => {
@@ -927,6 +1084,10 @@ export class HUD {
             <div class="drawer-header">
               <div class="drawer-title">Fredericton · Wolastoq River Spots</div>
               <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
+            </div>
+            <div class="weather-forecast-banner">
+              <span class="forecast-tag">${WEATHER_ICON[s.weather]} ${s.weather.toUpperCase()}</span>
+              <span>${escapeHtml(s.weatherBiteNote)}</span>
             </div>
             <div class="drawer-body drawer-grid-2">
               ${SPOT_LIST.map((sp) => `
@@ -1007,6 +1168,7 @@ export class HUD {
             <div class="control-row"><span>Cast / Set Hook / Reel</span><span class="kbd">Left Reel Btn / Click / W</span></div>
             <div class="control-row"><span>Angle Rod / Counter-Pull / Lift</span><span class="kbd">Right Thumb Stick</span></div>
             <div class="control-row"><span>Twitch / Slash / Hop Lure</span><span class="kbd">Jig Btn / Right-Click / Space</span></div>
+            <div class="control-row"><span>Ask Skipper Josh for a Tip</span><span class="kbd">Skipper Btn / G</span></div>
             <div class="control-row"><span>Retrieve Speed / Drag</span><span class="kbd">− / + · Scroll · Q / E</span></div>
             <div class="control-row"><span>Surface / Underwater Camera</span><span class="kbd">V</span></div>
             <div class="control-row"><span>Quick-Select Lures</span><span class="kbd">1 – 5</span></div>

@@ -4,12 +4,17 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
+  ActionCallout,
+  CalloutTheme,
   CameraMode,
   CatchRecord,
+  FishFightPhase,
   GamePhase,
   HUDState,
   LureId,
   PersistenceState,
+  SkipperAction,
+  SkipperArt,
   SpeciesId,
   SpotId,
   WeatherPreset,
@@ -17,12 +22,14 @@ import {
 import { SPOTS } from './data/spots';
 import { LURES } from './data/lures';
 import { SPECIES, TRIPLE_CROWN_SPECIES } from './data/species';
+import { WEATHER_ECOLOGY } from './data/weather';
 import { Environment, getRiverbedHeight } from './world/Environment';
 import { LoweBoat } from './world/LoweBoat';
 import { LureRenderer } from './world/LureRenderer';
 import { ActiveFish, FishSystem } from './world/FishSystem';
 import { CameraController } from './camera/CameraController';
 import { SoundEngine } from './audio/SoundEngine';
+import { AdvisorContext, SkipperAdvisor } from './SkipperAdvisor';
 
 const STORAGE_KEY = 'angus_angling_save_v1';
 
@@ -41,6 +48,7 @@ export class GameEngine {
   private readonly lureRenderer: LureRenderer;
   private readonly fishSystem: FishSystem;
   private readonly sound = new SoundEngine();
+  private readonly skipper = new SkipperAdvisor();
 
   private readonly aimReticle: THREE.Group;
   private readonly raycaster = new THREE.Raycaster();
@@ -87,10 +95,13 @@ export class GameEngine {
   private strikeWindowTimer = 0;
   private readonly strikeWindowDuration = 0.95;
   private hookedFish: ActiveFish | null = null;
+  private currentFightPhase: FishFightPhase | null = null;
   private tension = 0.3;
   private dragSetting = 0.62;
   private lineWarning: HUDState['lineWarning'] = 'none';
   private rodAngleQuality: HUDState['rodAngleQuality'] = 'neutral';
+  private counterHoldSec = 0;
+  private goodCadenceHoldSec = 0;
 
   // Presentation cadence & strike pacing
   private reelDuty = 0;
@@ -114,7 +125,7 @@ export class GameEngine {
   private lureFrameVel = new THREE.Vector3();
   private actionVignetteEl: HTMLElement | null = null;
 
-  // Catch & persistence
+  // Catch, persistence, callouts & toast
   private catchLog: CatchRecord[] = [];
   private personalBests: Partial<Record<SpeciesId, number>> = {};
   private tripleCrownCaught: SpeciesId[] = [];
@@ -122,6 +133,12 @@ export class GameEngine {
   private newTripleCrownComplete = false;
   private toastMessage: string | null = null;
   private toastTimer = 0;
+  private actionCallout: ActionCallout | null = null;
+  private calloutTimer = 0;
+  private calloutSeq = 0;
+  private realClockSec = 0;
+  private lastSkillCalloutAt = -10;
+  private lastCadenceCalloutAt = -20;
 
   constructor(
     container: HTMLElement,
@@ -284,6 +301,51 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private pushCallout(
+    text: string,
+    theme: CalloutTheme,
+    subtext?: string,
+    art?: SkipperArt,
+    duration = 1.45
+  ): void {
+    this.actionCallout = {
+      id: ++this.calloutSeq,
+      text,
+      subtext,
+      theme,
+      art,
+    };
+    this.calloutTimer = duration;
+    this.emitHud();
+  }
+
+  private buildAdvisorContext(): AdvisorContext {
+    const isReeling =
+      (this.pointerDownLeft || this.reelButtonHeld || this.keys.has('KeyW')) &&
+      (this.phase === 'retrieving' || this.phase === 'fighting');
+    const fishRunDir: -1 | 0 | 1 = this.hookedFish
+      ? this.hookedFish.runDir > 0
+        ? 1
+        : -1
+      : 0;
+    return {
+      phase: this.phase,
+      spotId: this.spotId,
+      weather: this.weather,
+      lureId: this.lureId,
+      retrieveSpeed: this.retrieveSpeed,
+      presentationScore: this.presentationScore,
+      isReeling,
+      tension: this.tension,
+      fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
+      fishFightPhase: this.currentFightPhase,
+      fishRunDir,
+      rodLift: this.rodStickActive ? this.rodStickY : 0,
+      isCounterAngle: this.rodAngleQuality === 'counter',
+      tripleCrownCaught: this.tripleCrownCaught,
+    };
+  }
+
   // Public UI actions
   public launchBoat(): void {
     this.sound.unlock();
@@ -291,8 +353,45 @@ export class GameEngine {
     this.cameraMode = 'boat';
     this.manualSurfacePeek = false;
     this.aimReticle.visible = true;
-    this.showToast('Welcome aboard the Lowe 165 Stinger, Angus. Hold click to cast!');
+    this.skipper.onBoatLaunched(this.buildAdvisorContext());
     this.emitHud();
+  }
+
+  public askSkipper(): void {
+    this.sound.unlock();
+    if (this.phase === 'title') return;
+    this.skipper.requestManualTip(this.buildAdvisorContext());
+    this.emitHud();
+  }
+
+  public dismissSkipperTip(): void {
+    this.skipper.dismissTip();
+    this.emitHud();
+  }
+
+  public executeSkipperAction(action: SkipperAction): void {
+    this.sound.unlock();
+    if (action.kind === 'lure' && action.value && LURES[action.value as LureId]) {
+      const nextLure = action.value as LureId;
+      this.lureId = nextLure;
+      this.lureRenderer.setLure(nextLure);
+      this.persistSave();
+      this.skipper.onLureHandoffAccepted(nextLure);
+      this.pushCallout(
+        'LURE HANDOFF!',
+        'handoff',
+        LURES[nextLure].name,
+        'handoff',
+        2.3
+      );
+      this.emitHud();
+    } else if (action.kind === 'weather' && action.value) {
+      this.skipper.dismissTip();
+      this.setWeather(action.value as WeatherPreset);
+    } else if (action.kind === 'spot' && action.value && SPOTS[action.value as SpotId]) {
+      this.skipper.dismissTip();
+      this.setSpot(action.value as SpotId);
+    }
   }
 
   public setSpot(spotId: SpotId): void {
@@ -302,6 +401,7 @@ export class GameEngine {
     this.env.applySpot(spotId);
     this.fishSystem.populateSpot(SPOTS[spotId]);
     this.persistSave();
+    this.skipper.onSpotChanged(spotId, this.weather);
     this.showToast(`Anchored at ${SPOTS[spotId].name}`);
     this.emitHud();
   }
@@ -310,6 +410,10 @@ export class GameEngine {
     this.weather = weather;
     this.env.applyWeather(weather);
     this.persistSave();
+    if (this.phase !== 'title') {
+      this.skipper.onWeatherChanged(weather);
+    }
+    this.showToast(WEATHER_ECOLOGY[weather].biteNote, 3.0);
     this.emitHud();
   }
 
@@ -594,7 +698,9 @@ export class GameEngine {
     this.manualSurfacePeek = false;
     this.aimReticle.visible = false;
     this.strikeCooldown = 0;
+    this.goodCadenceHoldSec = 0;
     this.resetPresentation();
+    this.skipper.onCastStarted();
 
     const start = this.boat.getRodTipWorldPosition(new THREE.Vector3());
     this.lurePos.copy(start);
@@ -632,6 +738,9 @@ export class GameEngine {
     this.strikeWindowTimer = 0;
     this.hookedFish.state = 'fight';
     this.hookedFish.stateTimer = 0;
+    this.fishSystem.initFishFight(this.hookedFish);
+    this.currentFightPhase = this.hookedFish.fightPhase;
+    this.counterHoldSec = 0;
     this.tension = 0.58;
     this.phase = 'fighting';
     this.cameraMode = 'fight';
@@ -640,12 +749,14 @@ export class GameEngine {
     this.env.spawnBubbles(this.hookedFish.position, 22, 0.65);
     this.boat.impulseSway(0.45, -0.8);
     this.sound.playTwitch();
-    this.showToast(`FISH ON! ${SPECIES[this.hookedFish.speciesId].name}!`, 2.0);
+    this.skipper.onFishHooked();
+    this.pushCallout('FISH ON!', 'hooked', SPECIES[this.hookedFish.speciesId].name, undefined, 1.45);
     this.emitHud();
   }
 
   private finishCatch(fish: ActiveFish): void {
     this.resetSlowMo();
+    this.currentFightPhase = null;
     const spec = SPECIES[fish.speciesId];
     const prevPB = this.personalBests[fish.speciesId] ?? 0;
     const isPB = fish.weightLb > prevPB;
@@ -690,12 +801,14 @@ export class GameEngine {
     fish.mesh.position.copy(fish.position);
     fish.mesh.rotation.set(0, Math.PI * 0.42, 0.14);
 
+    this.skipper.onCatch(record, this.tripleCrownCaught);
     this.sound.playCatchFanfare(spec.tripleCrown || unlockedTriple);
     this.emitHud();
   }
 
   private breakOrLoseFish(reason: string): void {
     this.resetSlowMo();
+    this.currentFightPhase = null;
     if (this.hookedFish) {
       this.hookedFish.state = 'spooked';
       this.hookedFish.stateTimer = 0;
@@ -707,6 +820,7 @@ export class GameEngine {
     this.manualSurfacePeek = false;
     this.lureRenderer.setVisible(false);
     this.aimReticle.visible = true;
+    this.skipper.onLineBreak();
     this.showToast(reason, 2.8);
     this.emitHud();
   }
@@ -850,11 +964,32 @@ export class GameEngine {
 
     const dt = rawDt * this.timeScale;
     this.elapsedTime += dt;
+    this.realClockSec += rawDt;
     this.prevLurePos.copy(this.lurePos);
+
+    if (this.actionVignetteEl) {
+      const isFighting = this.phase === 'fighting';
+      const isBreaching = Boolean(this.hookedFish?.breaching);
+      const isHighTension = isFighting && this.tension > 0.78;
+      const isStrike = this.phase === 'strike';
+      this.actionVignetteEl.classList.toggle('mode-breach', isBreaching);
+      this.actionVignetteEl.classList.toggle('mode-tension', isHighTension && !isBreaching);
+      this.actionVignetteEl.classList.toggle('mode-strike', isStrike);
+
+      let vig = THREE.MathUtils.clamp((1.0 - this.timeScale) * 1.25, 0, 0.92);
+      if (isHighTension && !isBreaching) {
+        vig = Math.max(vig, THREE.MathUtils.clamp((this.tension - 0.75) * 2.8, 0, 0.72));
+      }
+      this.actionVignetteEl.style.opacity = vig > 0.01 ? vig.toFixed(3) : '0';
+    }
 
     if (this.toastTimer > 0) {
       this.toastTimer -= rawDt;
       if (this.toastTimer <= 0) this.toastMessage = null;
+    }
+    if (this.calloutTimer > 0) {
+      this.calloutTimer -= rawDt;
+      if (this.calloutTimer <= 0) this.actionCallout = null;
     }
 
     this.twitchImpulse = Math.max(0, this.twitchImpulse - dt * 2.4);
@@ -938,6 +1073,28 @@ export class GameEngine {
       this.strikeCooldown = Math.max(0, this.strikeCooldown - dt);
       if (this.phase === 'retrieving') {
         this.evaluatePresentation(dt, isReeling, bottomY);
+        if (this.presentationScore >= 0.85) {
+          this.goodCadenceHoldSec += rawDt;
+          if (
+            this.goodCadenceHoldSec >= 1.2 &&
+            this.realClockSec - this.lastCadenceCalloutAt >= 12.0
+          ) {
+            this.lastCadenceCalloutAt = this.realClockSec;
+            const cadenceSub =
+              spec.id === 'crankbait'
+                ? 'TIGHT WOBBLE'
+                : spec.id === 'bucktail'
+                  ? 'BLADE FLASHING'
+                  : spec.id === 'jerkbait'
+                    ? 'TWITCH-PAUSE'
+                    : spec.id === 'swimbait'
+                      ? 'SLOW-ROLL'
+                      : 'COBBLE HOP';
+            this.pushCallout('PERFECT CADENCE ★', 'cadence', cadenceSub, undefined, 1.15);
+          }
+        } else {
+          this.goodCadenceHoldSec = Math.max(0, this.goodCadenceHoldSec - rawDt);
+        }
       }
 
       if (isReeling) {
@@ -981,6 +1138,7 @@ export class GameEngine {
       if (this.phase === 'strike') {
         this.strikeWindowTimer -= rawDt;
         if (this.strikeWindowTimer <= 0) {
+          const missedSpecies = this.strikeFish?.speciesId;
           if (this.strikeFish) {
             this.strikeFish.state = 'spooked';
             this.strikeFish.stateTimer = 0;
@@ -988,13 +1146,16 @@ export class GameEngine {
           }
           this.strikeCooldown = 3.2;
           this.phase = 'retrieving';
+          if (missedSpecies) this.skipper.onMissedStrike(missedSpecies);
           this.showToast('Missed the strike — lift rod or tap Jig right on the hit!');
         }
       }
 
       // End cast cleanly when reeled right back to the Lowe bow
       if (flatDist < 2.2 && this.phase === 'retrieving') {
+        const advisorCtx = this.buildAdvisorContext();
         this.cancelActiveCast();
+        this.skipper.onCastEndedWithoutStrike(advisorCtx);
         this.showToast('Ready for the next cast.');
       }
     } else if (this.phase === 'fighting' && this.hookedFish) {
@@ -1008,10 +1169,29 @@ export class GameEngine {
       const isLifting = this.rodStickActive && activeRodLift > 0.35;
       const isBowingBreach = this.rodStickActive && fish.breaching && activeRodLift < -0.2;
 
-      if (isBowingBreach) this.rodAngleQuality = 'bow';
-      else if (isCounterAngle) this.rodAngleQuality = 'counter';
-      else if (isLifting) this.rodAngleQuality = 'lift';
-      else this.rodAngleQuality = 'neutral';
+      if (isBowingBreach) {
+        this.rodAngleQuality = 'bow';
+        if (this.realClockSec - this.lastSkillCalloutAt >= 4.5) {
+          this.lastSkillCalloutAt = this.realClockSec;
+          this.pushCallout('BOWED TO JUMP!', 'skill', 'HOOK PROTECTED', undefined, 1.1);
+        }
+      } else if (isCounterAngle) {
+        this.rodAngleQuality = 'counter';
+        this.counterHoldSec += rawDt;
+        if (
+          this.counterHoldSec >= 0.6 &&
+          this.realClockSec - this.lastSkillCalloutAt >= 4.5
+        ) {
+          this.lastSkillCalloutAt = this.realClockSec;
+          this.pushCallout('PERFECT COUNTER!', 'skill', 'DRAINING STAMINA', undefined, 1.1);
+        }
+      } else if (isLifting) {
+        this.rodAngleQuality = 'lift';
+        this.counterHoldSec = 0;
+      } else {
+        this.rodAngleQuality = 'neutral';
+        this.counterHoldSec = 0;
+      }
 
       const breachTensionMult = fish.breaching ? (isBowingBreach ? 0.28 : 0.62) : 1.0;
       const counterTensionMult = isCounterAngle ? 0.78 : 1.0;
@@ -1069,9 +1249,10 @@ export class GameEngine {
     } else {
       this.rodAngleQuality = 'neutral';
       this.lureFrameVel.set(0, 0, 0);
+      this.counterHoldSec = 0;
     }
 
-    // Update all 3D fish AI & animations
+    // Update all 3D fish AI & animations with live time-of-day/weather ecology
     const aiStats = this.fishSystem.update({
       dt,
       lurePos: this.phase === 'retrieving' || this.phase === 'strike' ? this.lurePos : null,
@@ -1082,6 +1263,7 @@ export class GameEngine {
       presentationScore: this.presentationScore,
       presentationTrigger: this.presentationTrigger,
       canStrike: this.strikeCooldown <= 0,
+      weather: this.weather,
       hookedFish: this.hookedFish,
       tension: this.tension,
       rodSidePull: activeSidePull,
@@ -1095,17 +1277,41 @@ export class GameEngine {
           this.triggerSlowMo(0.28, 0.58, 0.14);
           this.env.spawnBubbles(fish.position, 18, 0.5);
           this.sound.playStrike();
-          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name} — LIFT ROD or TAP JIG!`, 1.4);
+          this.pushCallout('STRIKE!', 'strike', 'LIFT ROD OR TAP JIG!', undefined, 1.15);
           this.emitHud();
         },
         onFollowTurnAway: (fish) => {
           this.strikeCooldown = 2.6;
+          this.skipper.onFollowTurnAway(fish.speciesId, this.buildAdvisorContext());
           this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 1.8);
         },
-        onBreach: (fish) => {
-          this.triggerSlowMo(0.36, 0.68, 0.16);
+        onBreach: () => {
+          this.triggerSlowMo(0.38, 0.65, 0.18);
           this.sound.playBreachSplash();
-          this.showToast(`${SPECIES[fish.speciesId].name} BREACHING!`, 1.6);
+          this.pushCallout('AIRBORNE BREACH!', 'breach', 'BOW ROD DOWN!', undefined, 1.5);
+        },
+        onTailWalk: () => {
+          this.triggerSlowMo(0.45, 0.45, 0.14);
+          this.sound.playBreachSplash();
+          this.pushCallout('TAIL-WALKING!', 'breach', 'KEEP BOWED!', undefined, 1.3);
+        },
+        onFightPhaseChange: (fish, nextPhase) => {
+          const prevPhase = this.currentFightPhase;
+          this.currentFightPhase = nextPhase;
+          if (nextPhase === 'deep-dive') {
+            this.pushCallout('DEEP DIVE!', 'dive', 'LIFT STICK TO PUMP', undefined, 1.25);
+          } else if (nextPhase === 'power-run' && prevPhase !== null) {
+            this.pushCallout(
+              'POWER RUN!',
+              'run',
+              fish.runDir > 0 ? 'PULL STICK RIGHT' : 'PULL STICK LEFT',
+              undefined,
+              1.2
+            );
+          }
+        },
+        onBubbles: (pos, count, spread) => {
+          this.env.spawnBubbles(pos, count, spread);
         },
         onSplash: (x, z, amp) => {
           this.env.triggerSplash(x, z, amp);
@@ -1118,6 +1324,12 @@ export class GameEngine {
     this.followingCount = aiStats.followingCount;
     this.followingSpecies = aiStats.followingSpecies;
     this.curiousCount = aiStats.curiousCount;
+    this.currentFightPhase = aiStats.hookedFightPhase;
+
+    // Tick Skipper Josh live advisor coaching
+    if (this.phase !== 'title') {
+      this.skipper.update(rawDt, this.buildAdvisorContext());
+    }
 
     // Update graphite rod flexing & spinning reel handle
     const rodBend =
@@ -1178,6 +1390,7 @@ export class GameEngine {
       fishPos: this.hookedFish ? this.hookedFish.position : null,
       fishBodyLen: this.hookedFish ? this.hookedFish.bodyLen : undefined,
       fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
+      fishFightPhase: this.currentFightPhase,
       tension: this.tension,
       onCrossSurface: (submerged) => {
         this.isUnderwater = submerged;
@@ -1324,6 +1537,11 @@ export class GameEngine {
           : null,
       sonarBottomSamples: bottomSamples,
       toastMessage: this.toastMessage,
+      fishFightPhase: this.currentFightPhase,
+      skipperTip: this.skipper.getTip(),
+      skipperHasFreshTip: this.skipper.getHasFreshTip(),
+      actionCallout: this.actionCallout,
+      weatherBiteNote: WEATHER_ECOLOGY[this.weather].biteNote,
     });
   }
 
