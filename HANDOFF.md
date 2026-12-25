@@ -1,0 +1,98 @@
+# Angus Angling: handoff
+
+Last updated: 2026-12-25, after the visual overhaul (PR #1).
+
+Live site: https://six81-dev.github.io/angus-angling/ (GitHub Actions deploys every push to `main`)
+
+```sh
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # type check + production build
+```
+
+## Status
+
+| Area | State |
+| --- | --- |
+| Boat (matched to the real Lowe) | Done |
+| Six fish species | Done |
+| Lures | Eyes and swimbait tail redone; bucktail and bottom rig barely touched |
+| Water, sky, underwater light | Done |
+| Trees, banks, distant hills | Done |
+| Post-processing and quality scaling | Done, **not yet checked on real hardware** |
+| Bridge steel, cathedral, lighthouse, town | Mostly original; now the plainest things in view |
+
+## Check first
+
+- [ ] Frame rate on a real PC and a real phone. All testing so far used software rendering, where a full-quality frame took about 4-5x as long as before the overhaul. A graphics card will behave differently.
+- [ ] Automatic quality scaling on a slow device (see Performance).
+- [ ] A catch played by hand. The scripted run held line tension steady, drained the fish's stamina and forced the jump.
+- [ ] Portrait layout on a phone.
+
+## Where things live
+
+| File | What it does |
+| --- | --- |
+| `src/game/world/FishAnatomy.ts` | Fish body, jaw, eyes and fins, built in code |
+| `src/game/data/fishAnatomy.json` | Fish profiles and landmarks, shared by the mesh and the skin bake |
+| `src/game/world/FishSystem.ts` | Fish assembly, fin layouts, AI and fight behaviour |
+| `src/game/world/LoweBoat.ts` | The boat |
+| `src/game/world/LureRenderer.ts` | Lures, fishing line and line wake |
+| `src/game/world/Environment.ts` | Water, riverbed, banks, bridge, landmarks, weather, splashes |
+| `src/game/world/WaterOptics.ts` | Underwater absorption and caustics, added to standard materials |
+| `src/game/world/PlanarReflection.ts` | Mirrored render used by the water |
+| `src/game/world/SkyShader.ts` | Sky and clouds |
+| `src/game/world/Foliage.ts` | Trees, bushes, reeds, distant ridges |
+| `src/game/render/GradePass.ts` | Sun shafts, colour grade, vignette, grain |
+| `src/game/render/mergeStatic.ts` | Merges unmoving meshes that share a material |
+
+## Things that will bite you
+
+- **The bow points to +Z, so starboard is -X.** The console and the navigation light colours depend on this.
+- **Changed `fishAnatomy.json`?** Re-run the fish bake, or the painted eyes, lips and gills won't line up with the mesh.
+- **`mergeStatic` removes the original meshes.** Any new moving part on the boat must go in the `keep` list at the end of the `LoweBoat` constructor.
+- **New submerged objects** need `enableWaterOptics(object)` to get caustics and depth colour.
+- **`getWaterWaveHeight()` and the `wave()` function in the water shader are meant to match.** Change one, change both. The shader's first wave also scales with current speed, so they already differ slightly.
+- **`getRiverbedHeight()` drives everything on the bed and banks:** terrain, trees, water depth, collisions and sonar.
+- **In shaders,** clamp the base before `pow()` and keep `smoothstep()` limits in ascending order. Both caused visible bugs, including large black areas when bloom spread a bad pixel.
+- **Judge custom shaders through the full post-processing chain.** Rendered directly they look far too dark, because tone mapping happens in `OutputPass`.
+
+## Regenerating textures
+
+```sh
+pip install numpy opencv-python-headless
+python3 scripts/bake_fish_textures.py          # fish skins, normals, fins
+python3 scripts/bake_environment_textures.py   # water normals, caustics, leaves
+```
+
+Source photos are in `scripts/source/`. The outputs in `public/textures/` are committed, so a normal build doesn't need Python.
+
+## Performance
+
+`GameEngine.governQuality()` steps down when frames average over 25 ms for about 1.5 s. It never steps back up during a session. Touch devices start at level 1.
+
+| Level | Pixel ratio cap | Extra scale | Reflection |
+| --- | --- | --- | --- |
+| 0 | 2 | 1.00 | every frame, 50% size |
+| 1 | 1.5 | 0.92 | every frame, 40% size |
+| 2 | 1.2 | 0.82 | every 2nd frame, 35% size, antialiasing off |
+| 3 | 1 | 0.72 | every 3rd frame, 30% size, antialiasing off |
+
+In software rendering, level 3 took a bit over a quarter of the time of level 0. If it's still too slow, the first things to try are fish triangle count (about 9,000 each), fewer reeds and trees, and a smaller shadow map.
+
+## Decisions
+
+- The boat's real registration number is left off because the repo is public.
+- The trolling motor stays deployed, although the reference photo shows it stowed.
+- The small bow seat was removed because the real boat doesn't have one.
+- River banks were lowered from steep hills to a rolling terrace, closer to the real Fredericton riverfront.
+- The season is mid-October. Tree colours are the palettes in `rebuildShorelines()`.
+
+## Next ideas
+
+1. Bridge: rivets, rust and weathering on the steel, better deck and railings
+2. Town and cathedral: window frames, chimneys, roof detail, varied building shapes
+3. Lighthouse: clapboard siding and proper windows
+4. Fish level of detail at a distance, to save triangles
+5. Landed fish: hold it in hands or a net instead of floating above the deck
+6. Ospreys: the birds are still very simple
