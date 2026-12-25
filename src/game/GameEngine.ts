@@ -1,0 +1,1012 @@
+import * as THREE from 'three';
+import {
+  CameraMode,
+  CatchRecord,
+  GamePhase,
+  HUDState,
+  LureId,
+  PersistenceState,
+  SpeciesId,
+  SpotId,
+  WeatherPreset,
+} from './types';
+import { SPOTS } from './data/spots';
+import { LURES } from './data/lures';
+import { SPECIES, TRIPLE_CROWN_SPECIES } from './data/species';
+import { Environment, getRiverbedHeight } from './world/Environment';
+import { LoweBoat } from './world/LoweBoat';
+import { LureRenderer } from './world/LureRenderer';
+import { ActiveFish, FishSystem } from './world/FishSystem';
+import { CameraController } from './camera/CameraController';
+import { SoundEngine } from './audio/SoundEngine';
+
+const STORAGE_KEY = 'angus_angling_save_v1';
+
+export class GameEngine {
+  private readonly container: HTMLElement;
+  private readonly onStateUpdate: (state: HUDState) => void;
+  private readonly onUnderwaterTransition: (submerged: boolean) => void;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly cameraCtrl: CameraController;
+  private readonly env: Environment;
+  private readonly boat: LoweBoat;
+  private readonly lureRenderer: LureRenderer;
+  private readonly fishSystem: FishSystem;
+  private readonly sound = new SoundEngine();
+
+  private readonly aimReticle: THREE.Group;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  private rafId = 0;
+  private lastFrameMs = 0;
+  private elapsedTime = 0;
+  private lastHudEmit = 0;
+  private lastLowranceUpdate = 0;
+
+  // Core state
+  private phase: GamePhase = 'title';
+  private cameraMode: CameraMode = 'title';
+  private manualSurfacePeek = false;
+  private isUnderwater = false;
+  private spotId: SpotId = 'walking-bridge';
+  private weather: WeatherPreset = 'dawn';
+  private lureId: LureId = 'crankbait';
+
+  // Input & aiming
+  private mouseNdc = new THREE.Vector2(0, 0);
+  private aimWorld = new THREE.Vector3(0, 0, 22);
+  private pointerDownLeft = false;
+  private keys = new Set<string>();
+
+  // Casting & lure physics
+  private castPower = 0;
+  private castChargeDir = 1;
+  private lurePos = new THREE.Vector3(0.4, 0.8, 3.6);
+  private lureVel = new THREE.Vector3();
+  private lureHeadingYaw = Math.PI;
+  private retrieveSpeed = 0.55;
+  private twitchImpulse = 0;
+  private underwaterDelayTimer = 0;
+  private castOriginDistM = 20;
+
+  // Strike & Fight
+  private strikeFish: ActiveFish | null = null;
+  private strikeWindowTimer = 0;
+  private readonly strikeWindowDuration = 1.35;
+  private hookedFish: ActiveFish | null = null;
+  private tension = 0.3;
+  private dragSetting = 0.62;
+  private lineWarning: HUDState['lineWarning'] = 'none';
+
+  // Follow telemetry
+  private followingCount = 0;
+  private followingSpecies: string | null = null;
+  private curiousCount = 0;
+
+  // Catch & persistence
+  private catchLog: CatchRecord[] = [];
+  private personalBests: Partial<Record<SpeciesId, number>> = {};
+  private tripleCrownCaught: SpeciesId[] = [];
+  private currentCatch: CatchRecord | null = null;
+  private newTripleCrownComplete = false;
+  private toastMessage: string | null = null;
+  private toastTimer = 0;
+
+  constructor(
+    container: HTMLElement,
+    onStateUpdate: (state: HUDState) => void,
+    onUnderwaterTransition: (submerged: boolean) => void
+  ) {
+    this.container = container;
+    this.onStateUpdate = onStateUpdate;
+    this.onUnderwaterTransition = onUnderwaterTransition;
+
+    this.loadSave();
+
+    // Renderer configured for realistic PBR, crisp shadows, and filmic tone mapping
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.cameraCtrl = new CameraController(
+      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight)
+    );
+
+    this.env = new Environment(this.scene, this.renderer);
+    this.env.applySpot(this.spotId);
+    this.env.applyWeather(this.weather);
+
+    this.boat = new LoweBoat();
+    this.scene.add(this.boat.group);
+
+    this.lureRenderer = new LureRenderer(this.scene);
+    this.lureRenderer.setLure(this.lureId);
+    this.lureRenderer.setVisible(false);
+
+    this.fishSystem = new FishSystem(this.scene, SPOTS[this.spotId]);
+
+    this.aimReticle = this.buildAimReticle();
+    this.aimReticle.visible = false;
+    this.scene.add(this.aimReticle);
+
+    this.bindEvents();
+    this.emitHud();
+    this.lastFrameMs = performance.now();
+    this.loop(this.lastFrameMs);
+  }
+
+  private buildAimReticle(): THREE.Group {
+    const g = new THREE.Group();
+    const shadow = new THREE.Mesh(
+      new THREE.RingGeometry(0.62, 0.86, 36),
+      new THREE.MeshBasicMaterial({
+        color: '#09141a',
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.renderOrder = 6;
+    g.add(shadow);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#ffca4b',
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const outer = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.79, 36), ringMat);
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = 0.01;
+    outer.renderOrder = 7;
+    g.add(outer);
+
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(0.12, 0.21, 24),
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.012;
+    inner.renderOrder = 7;
+    g.add(inner);
+
+    g.position.set(0, 0.12, 22);
+    return g;
+  }
+
+  private loadSave(): void {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw) as Partial<PersistenceState>;
+      if (Array.isArray(data.catchLog)) this.catchLog = data.catchLog.slice(0, 80);
+      if (data.personalBests) this.personalBests = data.personalBests;
+      if (Array.isArray(data.tripleCrownCaught)) {
+        this.tripleCrownCaught = data.tripleCrownCaught;
+      }
+      if (data.lastSpotId && SPOTS[data.lastSpotId]) this.spotId = data.lastSpotId;
+      if (data.lastLureId && LURES[data.lastLureId]) this.lureId = data.lastLureId;
+      if (
+        data.lastWeather === 'dawn' ||
+        data.lastWeather === 'noon' ||
+        data.lastWeather === 'sunset' ||
+        data.lastWeather === 'mist'
+      ) {
+        this.weather = data.lastWeather;
+      }
+    } catch {
+      // Ignore corrupt storage
+    }
+  }
+
+  private persistSave(): void {
+    try {
+      const payload: PersistenceState = {
+        catchLog: this.catchLog,
+        personalBests: this.personalBests,
+        tripleCrownCaught: this.tripleCrownCaught,
+        lastSpotId: this.spotId,
+        lastLureId: this.lureId,
+        lastWeather: this.weather,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  private showToast(msg: string, duration = 2.8): void {
+    this.toastMessage = msg;
+    this.toastTimer = duration;
+    this.emitHud();
+  }
+
+  // Public UI actions
+  public launchBoat(): void {
+    this.sound.unlock();
+    this.phase = 'ready';
+    this.cameraMode = 'boat';
+    this.manualSurfacePeek = false;
+    this.aimReticle.visible = true;
+    this.showToast('Welcome aboard the Lowe 165 Stinger, Angus. Hold click to cast!');
+    this.emitHud();
+  }
+
+  public setSpot(spotId: SpotId): void {
+    if (this.spotId === spotId) return;
+    this.spotId = spotId;
+    this.cancelActiveCast();
+    this.env.applySpot(spotId);
+    this.fishSystem.populateSpot(SPOTS[spotId]);
+    this.persistSave();
+    this.showToast(`Anchored at ${SPOTS[spotId].name}`);
+    this.emitHud();
+  }
+
+  public setWeather(weather: WeatherPreset): void {
+    this.weather = weather;
+    this.env.applyWeather(weather);
+    this.persistSave();
+    this.emitHud();
+  }
+
+  public setLure(lureId: LureId): void {
+    this.lureId = lureId;
+    this.lureRenderer.setLure(lureId);
+    this.persistSave();
+    this.showToast(`Rigged ${LURES[lureId].name}`);
+    this.emitHud();
+  }
+
+  public toggleMute(): void {
+    this.sound.unlock();
+    this.sound.setMuted(!this.sound.isMuted());
+    this.emitHud();
+  }
+
+  public toggleCameraView(): void {
+    if (this.phase === 'retrieving' || this.phase === 'strike') {
+      this.manualSurfacePeek = !this.manualSurfacePeek;
+      this.cameraMode = this.manualSurfacePeek ? 'boat' : 'underwater';
+      this.emitHud();
+    } else if (this.phase === 'fighting') {
+      this.manualSurfacePeek = !this.manualSurfacePeek;
+      this.cameraMode = this.manualSurfacePeek ? 'boat' : 'fight';
+      this.emitHud();
+    }
+  }
+
+  public setRetrieveSpeedDelta(delta: number): void {
+    if (this.phase === 'fighting') {
+      this.dragSetting = THREE.MathUtils.clamp(this.dragSetting + delta, 0.25, 0.95);
+    } else {
+      this.retrieveSpeed = THREE.MathUtils.clamp(this.retrieveSpeed + delta, 0.2, 1.0);
+    }
+    this.emitHud();
+  }
+
+  public resolveCatch(keep: boolean): void {
+    if (this.currentCatch) {
+      this.currentCatch.kept = keep;
+      const entry = this.catchLog.find((c) => c.id === this.currentCatch!.id);
+      if (entry) entry.kept = keep;
+      this.persistSave();
+    }
+    if (this.hookedFish) {
+      this.fishSystem.respawnFish(this.hookedFish);
+      this.hookedFish = null;
+    }
+    this.currentCatch = null;
+    this.newTripleCrownComplete = false;
+    this.phase = 'ready';
+    this.cameraMode = 'boat';
+    this.manualSurfacePeek = false;
+    this.lureRenderer.setVisible(false);
+    this.aimReticle.visible = true;
+    this.emitHud();
+  }
+
+  private cancelActiveCast(): void {
+    if (this.hookedFish) {
+      this.fishSystem.respawnFish(this.hookedFish);
+      this.hookedFish = null;
+    }
+    this.strikeFish = null;
+    this.strikeWindowTimer = 0;
+    this.lureRenderer.setVisible(false);
+    this.fishSystem.resetNonFightFish();
+    if (this.phase !== 'title') {
+      this.phase = 'ready';
+      this.cameraMode = 'boat';
+      this.manualSurfacePeek = false;
+      this.aimReticle.visible = true;
+    }
+  }
+
+  public triggerTwitch(): void {
+    if (this.phase === 'retrieving') {
+      this.twitchImpulse = 1.0;
+      this.sound.playTwitch();
+      const spec = LURES[this.lureId];
+      if (spec.actionStyle === 'hop') {
+        this.lurePos.y = Math.min(-0.8, this.lurePos.y + 0.45);
+        this.lureRenderer.triggerSiltPuff();
+        this.env.spawnBubbles(this.lurePos, 10, 0.35);
+      } else if (spec.actionStyle === 'slash') {
+        this.lurePos.x += (Math.random() > 0.5 ? 1 : -1) * 0.36;
+        this.env.spawnBubbles(this.lurePos, 7, 0.25);
+      } else {
+        this.env.spawnBubbles(this.lurePos, 8, 0.22);
+      }
+      this.boat.impulseSway((Math.random() - 0.5) * 0.2, -0.35);
+    } else if (this.phase === 'strike') {
+      this.setHook();
+    }
+  }
+
+  private beginCastCharge(): void {
+    this.sound.unlock();
+    this.phase = 'charging';
+    this.castPower = 0.22;
+    this.castChargeDir = 1;
+    this.aimReticle.visible = true;
+    this.emitHud();
+  }
+
+  private releaseCast(): void {
+    if (this.phase !== 'charging') return;
+    this.phase = 'casting';
+    this.cameraMode = 'castFlight';
+    this.manualSurfacePeek = false;
+    this.aimReticle.visible = false;
+
+    const start = this.boat.getRodTipWorldPosition(new THREE.Vector3());
+    this.lurePos.copy(start);
+
+    // Target cast point along aimed vector scaled cleanly by cast power
+    const aimDir = new THREE.Vector3(this.aimWorld.x, 0, this.aimWorld.z);
+    if (aimDir.length() < 1) aimDir.set(0, 0, 1);
+    aimDir.normalize();
+
+    const dist = 10 + this.castPower * 28; // 10m..38m cast
+    this.castOriginDistM = dist;
+    const targetX = THREE.MathUtils.clamp(aimDir.x * dist, -20, 20);
+    const targetZ = THREE.MathUtils.clamp(aimDir.z * dist, 9, 40);
+
+    const flightTime = 0.72 + this.castPower * 0.62;
+    const gravity = 11.8;
+    this.lureVel.set(
+      (targetX - start.x) / flightTime,
+      (0 - start.y + 0.5 * gravity * flightTime * flightTime) / flightTime,
+      (targetZ - start.z) / flightTime
+    );
+
+    this.lureRenderer.setVisible(true);
+    this.sound.playCast(this.castPower);
+    this.boat.impulseSway(0, 0.55);
+    this.emitHud();
+  }
+
+  private setHook(): void {
+    if (!this.strikeFish) return;
+    this.hookedFish = this.strikeFish;
+    this.strikeFish = null;
+    this.strikeWindowTimer = 0;
+    this.hookedFish.state = 'fight';
+    this.hookedFish.stateTimer = 0;
+    this.tension = 0.52;
+    this.phase = 'fighting';
+    this.cameraMode = 'fight';
+    this.manualSurfacePeek = false;
+    this.env.spawnBubbles(this.hookedFish.position, 22, 0.65);
+    this.boat.impulseSway(0.45, -0.8);
+    this.sound.playTwitch();
+    this.showToast(`FISH ON! ${SPECIES[this.hookedFish.speciesId].name}!`, 2.0);
+    this.emitHud();
+  }
+
+  private finishCatch(fish: ActiveFish): void {
+    const spec = SPECIES[fish.speciesId];
+    const prevPB = this.personalBests[fish.speciesId] ?? 0;
+    const isPB = fish.weightLb > prevPB;
+    if (isPB) this.personalBests[fish.speciesId] = fish.weightLb;
+
+    let unlockedTriple = false;
+    if (spec.tripleCrown && !this.tripleCrownCaught.includes(fish.speciesId)) {
+      this.tripleCrownCaught.push(fish.speciesId);
+      if (this.tripleCrownCaught.length === TRIPLE_CROWN_SPECIES.length) {
+        unlockedTriple = true;
+      }
+    }
+
+    const record: CatchRecord = {
+      id: `catch-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      speciesId: fish.speciesId,
+      speciesName: spec.name,
+      spotId: this.spotId,
+      spotName: SPOTS[this.spotId].name,
+      lureId: this.lureId,
+      lureName: LURES[this.lureId].name,
+      weightLb: fish.weightLb,
+      lengthIn: fish.lengthIn,
+      timestamp: Date.now(),
+      kept: false,
+      isPB,
+      tripleCrown: spec.tripleCrown,
+    };
+
+    this.catchLog.unshift(record);
+    if (this.catchLog.length > 80) this.catchLog.pop();
+    this.persistSave();
+
+    this.currentCatch = record;
+    this.newTripleCrownComplete = unlockedTriple;
+    this.phase = 'landed';
+    this.cameraMode = 'trophy';
+
+    // Hold gleaming fish neatly beside the red Lowe gunwale
+    fish.position.set(0.3, 0.85, 2.55);
+    fish.breaching = false;
+    fish.mesh.position.copy(fish.position);
+    fish.mesh.rotation.set(0, Math.PI * 0.42, 0.14);
+
+    this.sound.playCatchFanfare(spec.tripleCrown || unlockedTriple);
+    this.emitHud();
+  }
+
+  private breakOrLoseFish(reason: string): void {
+    if (this.hookedFish) {
+      this.hookedFish.state = 'spooked';
+      this.hookedFish.stateTimer = 0;
+      this.hookedFish = null;
+    }
+    this.strikeFish = null;
+    this.phase = 'ready';
+    this.cameraMode = 'boat';
+    this.manualSurfacePeek = false;
+    this.lureRenderer.setVisible(false);
+    this.aimReticle.visible = true;
+    this.showToast(reason, 2.8);
+    this.emitHud();
+  }
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+
+    dom.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('contextmenu', this.handleContextMenu);
+    dom.addEventListener('wheel', this.handleWheel, { passive: false });
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('resize', this.handleResize);
+  }
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.sound.unlock();
+    if (this.phase === 'title' || this.phase === 'landed') return;
+
+    if (e.button === 2) {
+      this.triggerTwitch();
+      return;
+    }
+    if (e.button !== 0) return;
+    this.pointerDownLeft = true;
+
+    if (this.phase === 'ready') {
+      this.beginCastCharge();
+    } else if (this.phase === 'strike') {
+      this.setHook();
+    } else if (this.phase === 'retrieving' && !this.manualSurfacePeek) {
+      this.cameraMode = 'underwater';
+    }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    this.pointerDownLeft = false;
+    if (this.phase === 'charging') {
+      this.releaseCast();
+    }
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    if (this.phase === 'title') return;
+    e.preventDefault();
+    this.setRetrieveSpeedDelta(e.deltaY < 0 ? 0.08 : -0.08);
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.repeat && e.code === 'Space') return;
+    this.keys.add(e.code);
+
+    if (this.phase === 'title') {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        this.launchBoat();
+      }
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (this.phase === 'ready') {
+        this.beginCastCharge();
+      } else if (this.phase === 'retrieving' || this.phase === 'strike') {
+        this.triggerTwitch();
+      }
+    } else if (e.code === 'KeyV') {
+      this.toggleCameraView();
+    } else if (e.code === 'KeyQ') {
+      this.setRetrieveSpeedDelta(-0.08);
+    } else if (e.code === 'KeyE') {
+      this.setRetrieveSpeedDelta(0.08);
+    } else if (e.code === 'Digit1') {
+      this.setLure('crankbait');
+    } else if (e.code === 'Digit2') {
+      this.setLure('bucktail');
+    } else if (e.code === 'Digit3') {
+      this.setLure('jerkbait');
+    } else if (e.code === 'Digit4') {
+      this.setLure('swimbait');
+    } else if (e.code === 'Digit5') {
+      this.setLure('bottom-rig');
+    } else if (e.code === 'KeyR' && this.phase === 'retrieving') {
+      this.cancelActiveCast();
+      this.showToast('Retrieved line to boat.');
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+    if (e.code === 'Space' && this.phase === 'charging') {
+      this.releaseCast();
+    }
+  };
+
+  private handleResize = (): void => {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+    this.cameraCtrl.resize(w / h);
+  };
+
+  private loop = (nowMs: number): void => {
+    this.rafId = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    this.elapsedTime += dt;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toastMessage = null;
+    }
+
+    this.twitchImpulse = Math.max(0, this.twitchImpulse - dt * 2.4);
+
+    // Update boat buoyancy first
+    this.boat.update(dt, this.elapsedTime);
+
+    // Update aim reticle raycast onto river surface
+    if (this.phase === 'ready' || this.phase === 'charging') {
+      this.raycaster.setFromCamera(this.mouseNdc, this.cameraCtrl.camera);
+      const hit = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.waterPlane, hit)) {
+        const clampedZ = THREE.MathUtils.clamp(hit.z, 9, 42);
+        const clampedX = THREE.MathUtils.clamp(hit.x, -22, 22);
+        this.aimWorld.set(clampedX, 0.06, clampedZ);
+        this.aimReticle.position.copy(this.aimWorld);
+        const pulse = 1 + Math.sin(this.elapsedTime * 4) * 0.08;
+        this.aimReticle.scale.setScalar(pulse);
+      }
+    }
+
+    const isReeling =
+      (this.pointerDownLeft || this.keys.has('KeyW')) &&
+      (this.phase === 'retrieving' || this.phase === 'fighting');
+
+    // Step phase simulation
+    if (this.phase === 'charging') {
+      this.castPower += this.castChargeDir * dt * 1.15;
+      if (this.castPower >= 1) {
+        this.castPower = 1;
+        this.castChargeDir = -1;
+      } else if (this.castPower <= 0.18) {
+        this.castPower = 0.18;
+        this.castChargeDir = 1;
+      }
+    } else if (this.phase === 'casting') {
+      this.lureVel.y -= 11.8 * dt;
+      this.lurePos.addScaledVector(this.lureVel, dt);
+      if (this.lurePos.y <= 0.0) {
+        this.lurePos.y = -0.35;
+        this.env.triggerSplash(this.lurePos.x, this.lurePos.z, 0.72 + this.castPower * 0.55);
+        this.sound.playSplash(0.65 + this.castPower * 0.5);
+        this.phase = 'retrieving';
+        this.underwaterDelayTimer = 0.36;
+      }
+    } else if (this.phase === 'retrieving' || this.phase === 'strike') {
+      // Smoothly transition into the signature UNDERWATER lure-action camera ~0.36s after splashdown
+      if (this.underwaterDelayTimer > 0) {
+        this.underwaterDelayTimer -= dt;
+        if (this.underwaterDelayTimer <= 0 && !this.manualSurfacePeek) {
+          this.cameraMode = 'underwater';
+        }
+      }
+
+      const spec = LURES[this.lureId];
+      const boatBow = new THREE.Vector3(0, -0.25, 2.4);
+      const toBoat = boatBow.clone().sub(this.lurePos);
+      const flatDist = Math.hypot(toBoat.x, toBoat.z);
+      const dirX = flatDist > 0.01 ? toBoat.x / flatDist : 0;
+      const dirZ = flatDist > 0.01 ? toBoat.z / flatDist : -1;
+      this.lureHeadingYaw = Math.atan2(dirX, dirZ);
+
+      const bottomY = getRiverbedHeight(this.lurePos.x, this.lurePos.z, this.spotId);
+      const maxDepthY = bottomY + 0.24;
+
+      if (isReeling) {
+        const pull = 0.9 + this.retrieveSpeed * 2.15;
+        this.lurePos.x += dirX * pull * dt;
+        this.lurePos.z += dirZ * pull * dt;
+        // Dive (crankbait) or steady-track based on lure specs
+        const verticalDive = -spec.diveRate * this.retrieveSpeed * 0.75;
+        this.lurePos.y += verticalDive * dt;
+        if (spec.id === 'bucktail' || spec.id === 'swimbait') {
+          this.lurePos.y += 0.28 * this.retrieveSpeed * dt;
+        }
+        if (spec.id === 'bottom-rig') {
+          this.lurePos.y += 0.4 * this.retrieveSpeed * dt;
+        }
+        this.sound.playReelClick(this.retrieveSpeed);
+        this.sound.playLureTick(this.lureId, this.retrieveSpeed);
+      } else {
+        // Sink / float / suspend naturally + gentle Saint John River current drift
+        this.lurePos.y += spec.buoyancy * dt;
+        this.lurePos.x += SPOTS[this.spotId].currentSpeed * 0.28 * dt;
+      }
+
+      // Clamp to riverbed & minimum underwater depth
+      if (this.lurePos.y < maxDepthY) {
+        if (spec.actionStyle === 'hop' && isReeling && Math.random() < dt * 2.5) {
+          this.lureRenderer.triggerSiltPuff();
+        }
+        this.lurePos.y = maxDepthY;
+      }
+      this.lurePos.y = THREE.MathUtils.clamp(
+        this.lurePos.y,
+        maxDepthY,
+        -Math.max(0.45, spec.minDepthM * 0.65)
+      );
+
+      if (this.phase === 'strike') {
+        this.strikeWindowTimer -= dt;
+        if (isReeling) {
+          // Responsive hookset if already actively reeling!
+          this.setHook();
+        } else if (this.strikeWindowTimer <= 0) {
+          if (this.strikeFish) {
+            this.strikeFish.state = 'spooked';
+            this.strikeFish.stateTimer = 0;
+            this.strikeFish = null;
+          }
+          this.phase = 'retrieving';
+          this.showToast('Missed the strike — try twitching right when they lunge!');
+        }
+      }
+
+      // End cast cleanly when reeled right back to the Lowe bow
+      if (flatDist < 2.2 && this.phase === 'retrieving') {
+        this.cancelActiveCast();
+        this.showToast('Ready for the next cast.');
+      }
+    } else if (this.phase === 'fighting' && this.hookedFish) {
+      const fish = this.hookedFish;
+      const spec = SPECIES[fish.speciesId];
+      const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
+      const fishPull = spec.fightPower * (0.32 + staminaPct * 0.72) * (fish.breaching ? 0.45 : 1.0);
+      const rodCounter = (isReeling ? 0.48 + this.dragSetting * 0.35 : -0.35) + Math.abs(this.mouseNdc.x) * 0.1;
+
+      this.tension = THREE.MathUtils.clamp(
+        this.tension + (fishPull * 0.46 + rodCounter * 0.54 - 0.52) * dt * 1.45,
+        0.04,
+        1.0
+      );
+
+      // Drain stamina when holding sweet-spot tension (30%–84%)
+      if (this.tension > 0.28 && this.tension < 0.88) {
+        fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * dt);
+      } else if (this.tension >= 0.88) {
+        fish.stamina = Math.max(0, fish.stamina - 18 * dt);
+        this.sound.playDragScream(this.tension);
+      }
+
+      if (isReeling) {
+        this.sound.playReelClick(0.9);
+      }
+
+      // Update warning indicator
+      if (this.tension > 0.9) this.lineWarning = 'critical';
+      else if (this.tension > 0.76) this.lineWarning = 'high';
+      else if (this.tension < 0.14) this.lineWarning = 'slack';
+      else this.lineWarning = 'none';
+
+      // Attach lure cleanly at hooked fish's mouth/snout tip (avoid center-body clipping)
+      const mouthOffset = SPECIES[fish.speciesId].bodyAspect.lengthScale * 0.44;
+      this.lurePos.set(
+        fish.position.x + Math.sin(fish.headingYaw) * mouthOffset,
+        fish.position.y,
+        fish.position.z + Math.cos(fish.headingYaw) * mouthOffset
+      );
+
+      const distToBow = Math.hypot(fish.position.x, fish.position.z - 2.5);
+      if (this.tension >= 0.995) {
+        this.breakOrLoseFish('Line snapped! Ease up on reel or lower drag (Q / Scroll).');
+      } else if (distToBow < 3.6 && fish.stamina <= fish.maxStamina * 0.36) {
+        this.finishCatch(fish);
+      } else if (distToBow < 3.1) {
+        this.finishCatch(fish);
+      }
+    }
+
+    // Update all 3D fish AI & animations
+    const aiStats = this.fishSystem.update({
+      dt,
+      lurePos: this.phase === 'retrieving' || this.phase === 'strike' ? this.lurePos : null,
+      lureId: this.lureId,
+      lureActive: this.phase === 'retrieving',
+      retrieveSpeed: isReeling ? this.retrieveSpeed : 0.05,
+      twitchImpulse: this.twitchImpulse,
+      hookedFish: this.hookedFish,
+      tension: this.tension,
+      rodSidePull: this.mouseNdc.x,
+      isReeling,
+      callbacks: {
+        onStrike: (fish) => {
+          this.strikeFish = fish;
+          this.strikeWindowTimer = this.strikeWindowDuration;
+          this.phase = 'strike';
+          this.env.spawnBubbles(fish.position, 18, 0.5);
+          this.sound.playStrike();
+          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name} crushed it — CLICK!`, 1.4);
+          this.emitHud();
+        },
+        onBreach: (fish) => {
+          this.sound.playBreachSplash();
+          this.showToast(`${SPECIES[fish.speciesId].name} BREACHING!`, 1.6);
+        },
+        onSplash: (x, z, amp) => {
+          this.env.triggerSplash(x, z, amp);
+        },
+      },
+    });
+    this.followingCount = aiStats.followingCount;
+    this.followingSpecies = aiStats.followingSpecies;
+    this.curiousCount = aiStats.curiousCount;
+
+    // Update graphite rod flexing & spinning reel handle
+    const rodBend =
+      this.phase === 'fighting'
+        ? 0.25 + this.tension * 0.95
+        : this.phase === 'strike'
+          ? 0.72
+          : this.phase === 'retrieving'
+            ? (isReeling ? 0.22 + this.retrieveSpeed * 0.16 : 0.08) + this.twitchImpulse * 0.25
+            : 0;
+    this.boat.setRodState({
+      aimYaw: this.mouseNdc.x * 0.55,
+      charge: this.phase === 'charging' ? this.castPower : 0,
+      bend: rodBend,
+      sidePull: this.mouseNdc.x * (this.phase === 'fighting' ? 1.0 : 0.3),
+      isReeling,
+      dt,
+    });
+
+    // Update lure mesh & dynamic catenary line
+    const rodTip = this.boat.getRodTipWorldPosition(new THREE.Vector3());
+    this.lureRenderer.update({
+      dt,
+      time: this.elapsedTime,
+      position: this.lurePos,
+      headingYaw: this.lureHeadingYaw,
+      retrieveSpeed: isReeling ? this.retrieveSpeed : 0.08,
+      twitchImpulse: this.twitchImpulse,
+      isSubmerged: this.lurePos.y < -0.05,
+      rodTip,
+      lineTightness:
+        this.phase === 'fighting'
+          ? Math.max(0.6, this.tension)
+          : isReeling
+            ? 0.92
+            : 0.35,
+    });
+
+    // Update camera & check surface crossing for seamless water dive effect
+    const camResult = this.cameraCtrl.update({
+      dt,
+      time: this.elapsedTime,
+      mode: this.cameraMode,
+      spotId: this.spotId,
+      boatY: this.boat.hullGroup.position.y,
+      aimX: this.mouseNdc.x,
+      aimY: this.mouseNdc.y,
+      lurePos: this.lurePos,
+      fishPos: this.hookedFish ? this.hookedFish.position : null,
+      fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
+      onCrossSurface: (submerged) => {
+        this.isUnderwater = submerged;
+        this.env.setUnderwaterState(submerged, 1);
+        this.sound.setUnderwater(submerged);
+        this.onUnderwaterTransition(submerged);
+      },
+    });
+    this.isUnderwater = camResult.isUnderwater;
+
+    // Update sky/water/riverbed/particles
+    this.env.update(dt, this.cameraCtrl.camera.position);
+
+    // Update bow Lowrance physical screen periodically
+    if (nowMs - this.lastLowranceUpdate > 650) {
+      this.lastLowranceUpdate = nowMs;
+      const boatDepthFt = -getRiverbedHeight(0, 6, this.spotId) * 3.28084;
+      this.boat.updateLowranceDisplay(boatDepthFt);
+    }
+
+    this.renderer.render(this.scene, this.cameraCtrl.camera);
+
+    // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
+    if (nowMs - this.lastHudEmit > 50) {
+      this.lastHudEmit = nowMs;
+      this.emitHud();
+    }
+  };
+
+  private emitHud(): void {
+    const mToFt = 3.28084;
+    const aimDistM = Math.hypot(this.aimWorld.x, this.aimWorld.z - 2.0);
+    const aimDepthM = Math.max(0.5, -getRiverbedHeight(this.aimWorld.x, this.aimWorld.z, this.spotId));
+
+    const lureDistM = Math.hypot(this.lurePos.x, Math.max(0, this.lurePos.z - 2.0));
+    const lureDepthM = Math.max(0, -this.lurePos.y);
+    const bottomAtLureM = Math.max(0.5, -getRiverbedHeight(this.lurePos.x, this.lurePos.z, this.spotId));
+
+    const bottomSamples: number[] = [];
+    for (let i = 0; i <= 16; i++) {
+      const z = 4 + (i / 16) * 38;
+      bottomSamples.push(Math.max(0.8, -getRiverbedHeight(0, z, this.spotId)));
+    }
+
+    const spec = LURES[this.lureId];
+    const isReeling =
+      (this.pointerDownLeft || this.keys.has('KeyW')) &&
+      (this.phase === 'retrieving' || this.phase === 'fighting');
+
+    const actionLabel =
+      this.twitchImpulse > 0.25
+        ? spec.actionStyle === 'slash'
+          ? 'Darting Slash!'
+          : spec.actionStyle === 'hop'
+            ? 'Silt Hop!'
+            : 'Twitched!'
+        : isReeling
+          ? spec.actionStyle === 'wobble'
+            ? 'Tight Wobble'
+            : spec.actionStyle === 'flash'
+              ? 'Blade Flashing'
+              : spec.actionStyle === 'kick'
+                ? 'Tail Kicking'
+                : spec.actionStyle === 'slash'
+                  ? 'Swimming'
+                  : 'Dragging Cobble'
+          : spec.buoyancy > 0.08
+            ? 'Rising Slowly'
+            : spec.buoyancy < -0.08
+              ? 'Sinking'
+              : 'Suspending';
+
+    this.onStateUpdate({
+      phase: this.phase,
+      cameraMode: this.cameraMode,
+      isUnderwater: this.isUnderwater,
+      spotId: this.spotId,
+      weather: this.weather,
+      lureId: this.lureId,
+      muted: this.sound.isMuted(),
+      aimDistanceFt: Math.round(aimDistM * mToFt),
+      aimDepthFt: Math.round(aimDepthM * mToFt),
+      castPower: this.castPower,
+      castDistanceFt: Math.round(this.castOriginDistM * mToFt),
+      lureDepthFt: Number((lureDepthM * mToFt).toFixed(1)),
+      bottomDepthFt: Math.round(bottomAtLureM * mToFt),
+      retrieveSpeed: this.retrieveSpeed,
+      isReeling,
+      lureActionLabel: actionLabel,
+      lureDistanceFt: Math.round(lureDistM * mToFt),
+      followingCount: this.followingCount,
+      followingSpecies: this.followingSpecies,
+      curiousCount: this.curiousCount,
+      strikeWindowPct:
+        this.phase === 'strike'
+          ? Math.max(0, this.strikeWindowTimer / this.strikeWindowDuration)
+          : 0,
+      strikeSpeciesName: this.strikeFish ? SPECIES[this.strikeFish.speciesId].name : null,
+      tension: this.tension,
+      dragSetting: this.dragSetting,
+      fishStamina: this.hookedFish ? this.hookedFish.stamina / this.hookedFish.maxStamina : 0,
+      fishDistanceFt: this.hookedFish
+        ? Math.round(Math.hypot(this.hookedFish.position.x, Math.max(0, this.hookedFish.position.z - 2.4)) * mToFt)
+        : 0,
+      fishDepthFt: this.hookedFish
+        ? Number(Math.max(0, -this.hookedFish.position.y * mToFt).toFixed(1))
+        : 0,
+      fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
+      hookedSpeciesName: this.hookedFish ? SPECIES[this.hookedFish.speciesId].name : null,
+      hookedEstimatedLb: this.hookedFish ? this.hookedFish.weightLb : 0,
+      lineWarning: this.lineWarning,
+      currentCatch: this.currentCatch,
+      newTripleCrownComplete: this.newTripleCrownComplete,
+      catchLog: this.catchLog,
+      personalBests: this.personalBests,
+      tripleCrownCaught: this.tripleCrownCaught,
+      sonarEchoes: this.fishSystem.getSonarEchoes(),
+      sonarLureDistM:
+        this.phase === 'retrieving' || this.phase === 'strike' || this.phase === 'fighting'
+          ? lureDistM
+          : null,
+      sonarLureDepthM:
+        this.phase === 'retrieving' || this.phase === 'strike' || this.phase === 'fighting'
+          ? lureDepthM
+          : null,
+      sonarBottomSamples: bottomSamples,
+      toastMessage: this.toastMessage,
+    });
+  }
+
+  public dispose(): void {
+    cancelAnimationFrame(this.rafId);
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointermove', this.handlePointerMove);
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
+    dom.removeEventListener('wheel', this.handleWheel);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('resize', this.handleResize);
+    this.sound.dispose();
+    this.env.dispose();
+    this.renderer.dispose();
+  }
+}

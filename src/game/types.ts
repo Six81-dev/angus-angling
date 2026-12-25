@@ -1,0 +1,217 @@
+export type GamePhase =
+  | 'title'
+  | 'ready'
+  | 'charging'
+  | 'casting'
+  | 'retrieving'
+  | 'strike'
+  | 'fighting'
+  | 'landed';
+
+export type CameraMode =
+  | 'title'
+  | 'boat'
+  | 'castFlight'
+  | 'underwater'
+  | 'fight'
+  | 'trophy';
+
+export type WeatherPreset = 'dawn' | 'noon' | 'sunset' | 'mist';
+
+export type SpotId =
+  | 'walking-bridge'
+  | 'nashwaak-confluence'
+  | 'mactaquac-tailrace'
+  | 'the-green';
+
+export type LureId =
+  | 'crankbait'
+  | 'bucktail'
+  | 'jerkbait'
+  | 'swimbait'
+  | 'bottom-rig';
+
+export type SpeciesId =
+  | 'smallmouth'
+  | 'muskie'
+  | 'striped-bass'
+  | 'sturgeon'
+  | 'pickerel'
+  | 'perch';
+
+export type FishAIState =
+  | 'patrol'
+  | 'curious'
+  | 'follow'
+  | 'strike'
+  | 'fight'
+  | 'landed'
+  | 'spooked';
+
+export interface SpotConfig {
+  id: SpotId;
+  name: string;
+  subtitle: string;
+  coordinates: string;
+  description: string;
+  depthRangeFt: [number, number];
+  minDepthM: number;
+  maxDepthM: number;
+  currentSpeed: number; // m/s downstream along +X
+  waterTintSurface: string;
+  waterTintDeep: string;
+  underwaterFogHex: string;
+  underwaterFogDensity: number;
+  clarity: number; // 0..1 affects underwater visibility distance
+  bridgeZ: number; // distance from boat toward bridge landmark
+  bridgeVisibleProminence: number;
+  cathedralOffsetX: number;
+  cathedralOffsetZ: number;
+  weedDensity: number;
+  boulderDensity: number;
+  logCount: number;
+  depthSeed: number;
+  speciesWeights: Record<SpeciesId, number>;
+  structureNote: string;
+}
+
+export interface LureSpec {
+  id: LureId;
+  name: string;
+  variant: string;
+  hotkey: number;
+  shortAction: string;
+  description: string;
+  targetDepthFt: [number, number];
+  minDepthM: number;
+  maxDepthM: number;
+  buoyancy: number; // positive floats up, negative sinks (m/s)
+  diveRate: number; // m/s downward per unit reel speed
+  dragResistance: number;
+  actionStyle: 'wobble' | 'flash' | 'slash' | 'kick' | 'hop';
+  soundSignature: string;
+  bestSpecies: SpeciesId[];
+  primaryColor: string;
+  accentColor: string;
+  optimalRetrieveSpeed: [number, number]; // 0..1 normalized
+}
+
+export interface SpeciesPalette {
+  dorsal: string;
+  flank: string;
+  belly: string;
+  marking: string;
+  fin: string;
+  eye: string;
+  iris: string;
+  specular: string;
+}
+
+export interface SpeciesSpec {
+  id: SpeciesId;
+  name: string;
+  latinName: string;
+  description: string;
+  tripleCrown: boolean;
+  minLengthIn: number;
+  maxLengthIn: number;
+  minWeightLb: number;
+  maxWeightLb: number;
+  depthBandM: [number, number]; // preferred distance below water surface
+  preferredLures: Record<LureId, number>; // affinity multiplier 0.2..1.6
+  aggression: number; // 0.3..1.0
+  speedMs: number;
+  fightPower: number; // 0.4..1.5
+  staminaBase: number;
+  jumpPropensity: number; // 0..1
+  headshakeFreq: number;
+  palette: SpeciesPalette;
+  bodyAspect: {
+    lengthScale: number; // base scale factor
+    heightRatio: number;
+    widthRatio: number;
+    snoutRatio: number;
+    tailFork: number;
+  };
+}
+
+export interface CatchRecord {
+  id: string;
+  speciesId: SpeciesId;
+  speciesName: string;
+  spotId: SpotId;
+  spotName: string;
+  lureId: LureId;
+  lureName: string;
+  weightLb: number;
+  lengthIn: number;
+  timestamp: number;
+  kept: boolean;
+  isPB: boolean;
+  tripleCrown: boolean;
+}
+
+export interface SonarEcho {
+  id: string;
+  distanceM: number; // distance from boat in front arc
+  depthM: number;
+  size: number; // 0.3..1.4
+  speciesId: SpeciesId;
+  state: FishAIState;
+}
+
+export interface HUDState {
+  phase: GamePhase;
+  cameraMode: CameraMode;
+  isUnderwater: boolean;
+  spotId: SpotId;
+  weather: WeatherPreset;
+  lureId: LureId;
+  muted: boolean;
+  aimDistanceFt: number;
+  aimDepthFt: number;
+  castPower: number; // 0..1
+  castDistanceFt: number;
+  lureDepthFt: number;
+  bottomDepthFt: number;
+  retrieveSpeed: number; // 0.2..1.0
+  isReeling: boolean;
+  lureActionLabel: string;
+  lureDistanceFt: number;
+  followingCount: number;
+  followingSpecies: string | null;
+  curiousCount: number;
+  strikeWindowPct: number; // 0..1
+  strikeSpeciesName: string | null;
+  // Fight telemetry
+  tension: number; // 0..1
+  dragSetting: number; // 0.2..1.0
+  fishStamina: number; // 0..1
+  fishDistanceFt: number;
+  fishDepthFt: number;
+  fishBreaching: boolean;
+  hookedSpeciesName: string | null;
+  hookedEstimatedLb: number;
+  lineWarning: 'none' | 'slack' | 'high' | 'critical';
+  // Catch & collection
+  currentCatch: CatchRecord | null;
+  newTripleCrownComplete: boolean;
+  catchLog: CatchRecord[];
+  personalBests: Partial<Record<SpeciesId, number>>;
+  tripleCrownCaught: SpeciesId[];
+  sonarEchoes: SonarEcho[];
+  sonarLureDistM: number | null;
+  sonarLureDepthM: number | null;
+  sonarBottomSamples: number[];
+  // UI toast
+  toastMessage: string | null;
+}
+
+export interface PersistenceState {
+  catchLog: CatchRecord[];
+  personalBests: Partial<Record<SpeciesId, number>>;
+  tripleCrownCaught: SpeciesId[];
+  lastSpotId: SpotId;
+  lastLureId: LureId;
+  lastWeather: WeatherPreset;
+}

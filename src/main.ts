@@ -1,0 +1,33 @@
+import './styles/main.css';
+import { GameEngine } from './game/GameEngine';
+import { HUD } from './ui/HUD';
+
+const canvasMount = document.getElementById('canvas-mount');
+const hudRoot = document.getElementById('hud-root');
+
+if (!canvasMount || !hudRoot) {
+  throw new Error('Angus Angling failed to locate #canvas-mount or #hud-root');
+}
+
+let engine!: GameEngine;
+
+const hud = new HUD(hudRoot, {
+  onLaunch: () => engine.launchBoat(),
+  onSelectSpot: (id) => engine.setSpot(id),
+  onSelectWeather: (w) => engine.setWeather(w),
+  onSelectLure: (id) => engine.setLure(id),
+  onToggleCamera: () => engine.toggleCameraView(),
+  onToggleMute: () => engine.toggleMute(),
+  onResolveCatch: (keep) => engine.resolveCatch(keep),
+});
+
+engine = new GameEngine(
+  canvasMount,
+  (state) => hud.render(state),
+  (submerged) => hud.triggerUnderwaterTransition(submerged)
+);
+
+window.addEventListener('beforeunload', () => {
+  engine.dispose();
+  hud.dispose();
+});
