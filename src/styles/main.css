@@ -953,9 +953,9 @@ body,
 }
 
 .hud-toast {
-  padding: 7px 16px;
+  padding: 8px 16px;
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--parchment);
@@ -1972,8 +1972,8 @@ body,
   .hud-toast {
     white-space: normal;
     text-align: center;
-    font-size: 11.5px;
-    padding: 6px 13px;
+    font-size: 13.5px;
+    padding: 8px 16px;
   }
 
   /* Bottom Corner Thumb Docks */
@@ -2167,32 +2167,51 @@ body,
   position: fixed;
   top: calc(74px + env(safe-area-inset-top));
   left: calc(16px + env(safe-area-inset-left));
-  width: min(344px, 42vw);
+  width: min(410px, 46vw);
   z-index: 13;
   pointer-events: none;
 }
 
+.skipper-tip-slot.has-choice {
+  width: min(430px, 46vw);
+}
+
 .skipper-tip-card {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 10px 12px;
-  border-radius: 14px;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 16px;
   border: 2px solid var(--ink);
-  outline: 1.5px solid rgba(236, 196, 110, 0.48);
+  outline: 1.5px solid rgba(236, 196, 110, 0.52);
   outline-offset: -3px;
   box-shadow:
     0 6px 0 rgba(10, 17, 19, 0.85),
-    0 14px 28px rgba(0, 0, 0, 0.55);
+    0 14px 30px rgba(0, 0, 0, 0.62);
   animation: skipperCardIn 0.36s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .skipper-tip-card.urgent {
-  outline-color: rgba(239, 68, 68, 0.8);
+  outline-color: rgba(239, 68, 68, 0.84);
   box-shadow:
     0 6px 0 rgba(10, 17, 19, 0.88),
-    0 0 22px rgba(239, 68, 68, 0.32),
-    0 14px 28px rgba(0, 0, 0, 0.62);
+    0 0 24px rgba(239, 68, 68, 0.34),
+    0 14px 30px rgba(0, 0, 0, 0.68);
+}
+
+.skipper-tip-card.has-choice {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 16px 18px;
+  gap: 10px;
+  outline-width: 2px;
+  outline-color: rgba(236, 196, 110, 0.72);
+  box-shadow:
+    0 8px 0 rgba(10, 17, 19, 0.9),
+    0 0 28px rgba(236, 196, 110, 0.22),
+    0 18px 36px rgba(0, 0, 0, 0.72);
 }
 
 @keyframes skipperCardIn {
@@ -2201,31 +2220,46 @@ body,
 }
 
 .skipper-tip-medallion {
-  width: 68px;
-  height: 68px;
+  width: 92px;
+  height: 92px;
   flex-shrink: 0;
   object-fit: contain;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.72));
+  filter: drop-shadow(0 5px 12px rgba(0, 0, 0, 0.76));
+}
+
+.skipper-tip-card.has-choice .skipper-tip-medallion {
+  width: 156px;
+  height: 156px;
+  filter:
+    drop-shadow(0 0 18px rgba(236, 196, 110, 0.45))
+    drop-shadow(0 10px 22px rgba(0, 0, 0, 0.78));
 }
 
 .skipper-tip-content {
   flex: 1;
   min-width: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .skipper-tip-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  padding-right: 26px;
   gap: 6px;
+}
+
+.skipper-tip-card.has-choice .skipper-tip-header {
+  justify-content: center;
+  padding-right: 0;
 }
 
 .skipper-tip-tag {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--brass-bright);
@@ -2241,61 +2275,83 @@ body,
 
 .skipper-dismiss-btn {
   appearance: none;
-  border: none;
-  background: rgba(10, 17, 19, 0.45);
+  border: 1.5px solid rgba(236, 196, 110, 0.25);
+  background: rgba(10, 17, 19, 0.65);
   color: var(--parchment-muted);
-  width: 20px;
-  height: 20px;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 2;
 }
 
 .skipper-dismiss-btn:hover {
   color: var(--parchment);
-  background: rgba(184, 34, 34, 0.75);
+  background: rgba(184, 34, 34, 0.85);
 }
 
 .skipper-tip-title {
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 16.5px;
   font-weight: 700;
   color: var(--parchment);
-  line-height: 1.18;
+  line-height: 1.22;
   letter-spacing: 0.03em;
 }
 
+.skipper-tip-card.has-choice .skipper-tip-title {
+  font-size: 18.5px;
+}
+
 .skipper-tip-body {
-  font-size: 11.5px;
-  line-height: 1.32;
-  color: #e6dac2;
+  font-size: 14.5px;
+  line-height: 1.42;
+  color: #f3ead6;
+}
+
+.skipper-tip-card.has-choice .skipper-tip-body {
+  font-size: 15px;
+  max-width: 36ch;
+  margin: 0 auto;
 }
 
 .skipper-tip-actions {
-  margin-top: 4px;
+  margin-top: 6px;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skipper-tip-card.has-choice .skipper-tip-actions {
+  justify-content: center;
+  width: 100%;
+  gap: 10px;
 }
 
 .skipper-action-btn {
   appearance: none;
   border: 2px solid var(--ink);
-  border-radius: 7px;
+  border-radius: 9px;
   background: linear-gradient(180deg, var(--brass-bright) 0%, var(--brass-mid) 100%);
   color: var(--ink);
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 5px 10px;
+  padding: 9px 16px;
   cursor: pointer;
-  box-shadow: 0 2px 0 var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
   transition: transform 0.1s ease, filter 0.1s ease;
 }
 
@@ -2309,26 +2365,53 @@ body,
   box-shadow: 0 1px 0 var(--ink);
 }
 
+.skipper-later-btn {
+  appearance: none;
+  border: 2px solid var(--ink);
+  border-radius: 9px;
+  background: linear-gradient(180deg, #2d3e42 0%, #1a2629 100%);
+  color: var(--parchment-muted);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 9px 13px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 var(--ink);
+  transition: transform 0.1s ease, color 0.1s ease;
+}
+
+.skipper-later-btn:hover {
+  color: var(--parchment);
+  transform: translateY(-1px);
+}
+
+.skipper-later-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
 /* ── Weather Bite Forecast Banner in Drawers ── */
 .weather-forecast-banner {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 16px;
+  padding: 9px 16px;
   background: linear-gradient(90deg, rgba(200, 148, 58, 0.18) 0%, rgba(16, 25, 28, 0.45) 100%);
   border-bottom: 1.5px solid rgba(200, 148, 58, 0.28);
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--parchment);
 }
 
 .forecast-tag {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.1em;
   color: var(--ink);
   background: var(--brass-bright);
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 5px;
   flex-shrink: 0;
 }
@@ -2344,7 +2427,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  width: min(92vw, 520px);
+  width: min(92vw, 560px);
 }
 
 .action-callout {
@@ -2352,27 +2435,31 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: calloutSlam 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: calloutSlam 2.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.action-callout.theme-handoff {
+  animation: calloutSlam 2.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .callout-ring {
   position: absolute;
-  width: 110px;
-  height: 110px;
+  width: 120px;
+  height: 120px;
   border-radius: 50%;
   border: 2.5px solid rgba(236, 196, 110, 0.72);
   opacity: 0;
-  animation: calloutRingBurst 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: calloutRingBurst 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .callout-slash {
   position: absolute;
   width: 118%;
-  height: 12px;
+  height: 14px;
   transform: skewX(-24deg) scaleX(0);
   background: linear-gradient(90deg, transparent, rgba(236, 196, 110, 0.5), transparent);
   opacity: 0.9;
-  animation: calloutSlash 0.55s ease-out forwards;
+  animation: calloutSlash 0.7s ease-out forwards;
 }
 
 .callout-inner {
@@ -2380,16 +2467,23 @@ body,
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   transform: rotate(-3deg);
 }
 
+.action-callout.theme-handoff .callout-inner {
+  flex-direction: column;
+  gap: 8px;
+}
+
 .callout-art-badge {
-  width: 72px;
-  height: 72px;
+  width: 136px;
+  height: 136px;
   object-fit: contain;
   flex-shrink: 0;
-  filter: drop-shadow(0 0 18px rgba(236, 196, 110, 0.75)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.85));
+  filter:
+    drop-shadow(0 0 24px rgba(236, 196, 110, 0.8))
+    drop-shadow(0 10px 20px rgba(0, 0, 0, 0.85));
 }
 
 .callout-text-wrap {
@@ -2401,7 +2495,7 @@ body,
 
 .callout-text {
   font-family: var(--font-display);
-  font-size: clamp(28px, 7.6vw, 48px);
+  font-size: clamp(30px, 8vw, 52px);
   font-weight: 800;
   letter-spacing: 0.1em;
   line-height: 1;
@@ -2415,18 +2509,18 @@ body,
 }
 
 .callout-subtext {
-  margin-top: 4px;
+  margin-top: 6px;
   font-family: var(--font-mono);
-  font-size: clamp(10.5px, 2.8vw, 13px);
+  font-size: clamp(13px, 3.6vw, 17px);
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  padding: 2px 10px;
+  padding: 5px 16px;
   border-radius: 99px;
-  background: rgba(10, 17, 19, 0.82);
-  border: 1px solid rgba(236, 196, 110, 0.45);
+  background: rgba(10, 17, 19, 0.86);
+  border: 1.5px solid rgba(236, 196, 110, 0.55);
   color: var(--brass-bright);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
 }
 
 .action-callout.theme-strike .callout-text {
@@ -2489,21 +2583,21 @@ body,
 }
 
 .action-callout.theme-cadence .callout-text {
-  font-size: clamp(22px, 5.6vw, 34px);
+  font-size: clamp(24px, 6vw, 38px);
   color: var(--brass-bright);
 }
 
 @keyframes calloutSlam {
-  0% { opacity: 0; transform: scale(2.05) rotate(-5deg); }
-  14% { opacity: 1; transform: scale(0.95) rotate(-2deg); }
-  24% { opacity: 1; transform: scale(1.03) rotate(-3deg); }
-  76% { opacity: 1; transform: scale(1.0) rotate(-3deg) translateY(0); }
-  100% { opacity: 0; transform: scale(0.9) rotate(-3deg) translateY(-16px); }
+  0% { opacity: 0; transform: scale(1.85) rotate(-5deg); }
+  10% { opacity: 1; transform: scale(0.96) rotate(-2deg); }
+  18% { opacity: 1; transform: scale(1.02) rotate(-3deg); }
+  82% { opacity: 1; transform: scale(1.0) rotate(-3deg) translateY(0); }
+  100% { opacity: 0; transform: scale(0.92) rotate(-3deg) translateY(-16px); }
 }
 
 @keyframes calloutRingBurst {
   0% { opacity: 0.9; transform: scale(0.35); }
-  100% { opacity: 0; transform: scale(2.75); }
+  100% { opacity: 0; transform: scale(2.85); }
 }
 
 @keyframes calloutSlash {
@@ -2519,34 +2613,58 @@ body,
     height: 15px;
   }
   .skipper-tip-slot {
-    top: calc(176px + env(safe-area-inset-top));
+    top: calc(174px + env(safe-area-inset-top));
     left: calc(10px + env(safe-area-inset-left));
     right: calc(10px + env(safe-area-inset-right));
     width: auto;
   }
+  .skipper-tip-slot.has-choice {
+    top: calc(150px + env(safe-area-inset-top));
+    width: auto;
+  }
   .skipper-tip-card {
-    gap: 9px;
-    padding: 8px 10px;
+    gap: 11px;
+    padding: 11px 12px;
   }
   .skipper-tip-medallion {
-    width: 54px;
-    height: 54px;
+    width: 82px;
+    height: 82px;
   }
   .skipper-tip-title {
-    font-size: 12px;
+    font-size: 15.5px;
   }
   .skipper-tip-body {
-    font-size: 11px;
+    font-size: 14px;
+    line-height: 1.38;
+  }
+  .skipper-tip-card.has-choice {
+    padding: 14px 14px;
+    gap: 8px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-medallion {
+    width: 142px;
+    height: 142px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-title {
+    font-size: 17.5px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-body {
+    font-size: 14.5px;
+  }
+  .skipper-action-btn,
+  .skipper-later-btn {
+    font-size: 13.5px;
+    padding: 10px 16px;
   }
   .callout-art-badge {
-    width: 56px;
-    height: 56px;
+    width: 116px;
+    height: 116px;
   }
   .weather-forecast-banner {
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 11px;
-    padding: 7px 12px;
+    font-size: 12.5px;
+    padding: 8px 12px;
   }
 }
 
@@ -2566,29 +2684,61 @@ body,
 
 @media (max-height: 460px) and (min-width: 761px) {
   .skipper-tip-slot {
-    top: calc(66px + env(safe-area-inset-top));
+    top: calc(74px + env(safe-area-inset-top));
     left: calc(12px + env(safe-area-inset-left));
-    width: 304px;
+    width: min(390px, 50vw);
+  }
+  .skipper-tip-slot.has-choice {
+    width: min(470px, 60vw);
   }
   .skipper-tip-card {
-    padding: 7px 9px;
-    gap: 8px;
+    padding: 10px 12px;
+    gap: 11px;
   }
   .skipper-tip-medallion {
-    width: 48px;
-    height: 48px;
+    width: 72px;
+    height: 72px;
   }
   .skipper-tip-title {
-    font-size: 11.5px;
+    font-size: 14.5px;
   }
   .skipper-tip-body {
-    font-size: 10.5px;
-    line-height: 1.25;
+    font-size: 13px;
+    line-height: 1.32;
   }
-  .skipper-action-btn {
-    padding: 4px 8px;
-    font-size: 9.5px;
+  .skipper-tip-card.has-choice {
+    flex-direction: row;
+    align-items: center;
+    text-align: left;
+    padding: 10px 14px;
+    gap: 12px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-medallion {
+    width: 116px;
+    height: 116px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-header {
+    justify-content: flex-start;
+    padding-right: 26px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-title {
+    font-size: 15.5px;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-body {
+    font-size: 13.5px;
+    max-width: none;
+    margin: 0;
+  }
+  .skipper-tip-card.has-choice .skipper-tip-actions {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .skipper-action-btn,
+  .skipper-later-btn {
+    padding: 7px 12px;
+    font-size: 11.5px;
   }
 }
+
 
 

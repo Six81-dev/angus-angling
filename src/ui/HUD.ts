@@ -138,7 +138,7 @@ export class HUD {
       this.callbacks.onAskSkipper();
       return;
     }
-    if (target.closest('#btn-skipper-dismiss')) {
+    if (target.closest('#btn-skipper-dismiss') || target.closest('#btn-skipper-later')) {
       this.callbacks.onDismissSkipperTip();
       return;
     }
@@ -879,6 +879,8 @@ export class HUD {
     // Update Skipper Josh tip card incrementally by tip.id so entrance animation runs cleanly ONCE
     const tipSlot = this.root.querySelector('#skipper-tip-slot');
     if (tipSlot) {
+      const hasChoice = Boolean(s.skipperTip && (s.skipperTip.action || s.skipperTip.art === 'handoff'));
+      tipSlot.classList.toggle('has-choice', hasChoice);
       const nextId = s.skipperTip?.id ?? '';
       if (nextId !== this.lastSkipperTipId) {
         this.lastSkipperTipId = nextId;
@@ -1002,16 +1004,18 @@ export class HUD {
   private renderSkipperTip(tip: SkipperTip): string {
     const src = SKIPPER_ART_SRC[tip.art];
     const catLabel = tip.category.toUpperCase();
+    const isChoice = Boolean(tip.action || tip.art === 'handoff');
     const actionHtml = tip.action
-      ? `<button class="skipper-action-btn" data-skipper-action="${tip.action.kind}" ${tip.action.value ? `data-skipper-value="${escapeHtml(tip.action.value)}"` : ''}>${escapeHtml(tip.action.label)}</button>`
+      ? `<button class="skipper-action-btn" data-skipper-action="${tip.action.kind}" ${tip.action.value ? `data-skipper-value="${escapeHtml(tip.action.value)}"` : ''}>${escapeHtml(tip.action.label)}</button>
+         <button id="btn-skipper-later" class="skipper-later-btn">Not Now</button>`
       : '';
     return `
-      <aside class="maritime-panel skipper-tip-card hud-interactive ${tip.urgent ? 'urgent' : ''}" role="status" aria-live="polite">
+      <aside class="maritime-panel skipper-tip-card hud-interactive ${tip.urgent ? 'urgent' : ''} ${isChoice ? 'has-choice' : ''}" role="status" aria-live="polite">
+        <button id="btn-skipper-dismiss" class="skipper-dismiss-btn" aria-label="Dismiss tip" title="Dismiss">×</button>
         <img src="${src}" alt="Skipper Josh" class="skipper-tip-medallion" />
         <div class="skipper-tip-content">
           <div class="skipper-tip-header">
             <span class="skipper-tip-tag">SKIPPER JOSH · ${catLabel}</span>
-            <button id="btn-skipper-dismiss" class="skipper-dismiss-btn" aria-label="Dismiss tip" title="Dismiss">×</button>
           </div>
           <div class="skipper-tip-title">${escapeHtml(tip.title)}</div>
           <div class="skipper-tip-body">${escapeHtml(tip.body)}</div>

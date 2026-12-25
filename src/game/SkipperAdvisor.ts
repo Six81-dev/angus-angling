@@ -139,7 +139,8 @@ export class SkipperAdvisor {
     cooldownSec = 5.0
   ): void {
     this.activeTip = { ...tip, id: `skipper-${++this.tipSeq}-${key}` };
-    this.tipTimer = durationSec;
+    // Choice cards with interactive buttons stay open until the player acts, dismisses, or hooks a fish
+    this.tipTimer = tip.action ? -1 : tip.urgent ? Math.max(6.2, durationSec) : Math.max(14.0, durationSec);
     this.cooldownTimer = tip.urgent ? 2.6 : cooldownSec;
     this.hasFreshTip = true;
     this.lastShownAt.set(key, this.clockSec);
@@ -156,7 +157,7 @@ export class SkipperAdvisor {
         body: `${eco.biteNote} Aim with the right stick, then hold REEL to launch a cast toward the piers.`,
         art: 'portrait',
       },
-      9.0,
+      15.0,
       4.0
     );
   }
@@ -185,7 +186,7 @@ export class SkipperAdvisor {
         body: `${eco.biteNote} ${eco.shortTip}`,
         art: 'helm',
       },
-      7.0,
+      14.0,
       2.5
     );
   }
@@ -207,7 +208,7 @@ export class SkipperAdvisor {
           value: bestLure,
         },
       },
-      8.0,
+      14.0,
       2.5
     );
   }
@@ -234,7 +235,7 @@ export class SkipperAdvisor {
             value: bestLure,
           },
         },
-        9.5
+        14.0
       );
       return;
     }
@@ -253,7 +254,7 @@ export class SkipperAdvisor {
             value: 'sunset',
           },
         },
-        9.0
+        14.0
       );
       return;
     }
@@ -274,7 +275,7 @@ export class SkipperAdvisor {
             value: targetSpot,
           },
         },
-        9.5
+        14.0
       );
     }
   }
@@ -305,7 +306,7 @@ export class SkipperAdvisor {
             value: bestLure,
           },
         },
-        8.5
+        14.0
       );
     } else if (this.canShow('turnaway-cadence', 22)) {
       const cadence = LURE_CADENCE_TIPS[ctx.lureId];
@@ -317,7 +318,7 @@ export class SkipperAdvisor {
           body: `It followed your bait! ${cadence.body}`,
           art: 'portrait',
         },
-        8.0
+        14.0
       );
     }
   }
@@ -333,7 +334,7 @@ export class SkipperAdvisor {
         art: 'fight',
         urgent: true,
       },
-      6.0
+      8.0
     );
   }
 
@@ -348,7 +349,7 @@ export class SkipperAdvisor {
         art: 'fight',
         urgent: true,
       },
-      7.0
+      8.0
     );
   }
 
@@ -377,7 +378,7 @@ export class SkipperAdvisor {
           body: `Unbelievable work, Angus! You swept the Wolastoq Triple Crown — Muskie, Striper & Shortnose Sturgeon!`,
           art: 'fight',
         },
-        10.0,
+        16.0,
         2.0
       );
       return;
@@ -411,7 +412,7 @@ export class SkipperAdvisor {
           value: targetLure,
         },
       },
-      9.0,
+      14.0,
       2.0
     );
   }
@@ -436,7 +437,7 @@ export class SkipperAdvisor {
               value: bestLure,
             },
           },
-          9.0,
+          14.0,
           1.5
         );
       } else {
@@ -449,7 +450,7 @@ export class SkipperAdvisor {
             body: cad.body,
             art: 'portrait',
           },
-          9.0,
+          14.0,
           1.5
         );
       }
@@ -472,7 +473,7 @@ export class SkipperAdvisor {
             value: nextWeather,
           },
         },
-        9.0,
+        14.0,
         1.5
       );
       return;
@@ -488,7 +489,7 @@ export class SkipperAdvisor {
           body: cad.body,
           art: 'portrait',
         },
-        9.0,
+        14.0,
         1.5
       );
       return;
@@ -515,7 +516,7 @@ export class SkipperAdvisor {
                 }
               : { label: 'Open River Spots', kind: 'open-spots' },
         },
-        9.0,
+        14.0,
         1.5
       );
     } else {
@@ -527,7 +528,7 @@ export class SkipperAdvisor {
           body: 'Pull stick OPPOSITE the fish’s run, pump UP on deep dives, and BOW DOWN when it explodes into the air!',
           art: 'fight',
         },
-        9.0,
+        14.0,
         1.5
       );
     }
@@ -560,7 +561,7 @@ export class SkipperAdvisor {
               body: cad.body,
               art: 'portrait',
             },
-            8.0
+            14.0
           );
         }
       } else {
@@ -577,7 +578,7 @@ export class SkipperAdvisor {
             art: 'fight',
             urgent: true,
           },
-          3.2,
+          6.2,
           2.6
         );
         return;
@@ -596,7 +597,7 @@ export class SkipperAdvisor {
               art: 'fight',
               urgent: true,
             },
-            3.6,
+            6.2,
             2.6
           );
           return;
@@ -618,7 +619,7 @@ export class SkipperAdvisor {
               art: 'fight',
               urgent: true,
             },
-            3.6,
+            6.2,
             2.6
           );
           return;
@@ -640,7 +641,7 @@ export class SkipperAdvisor {
               art: 'fight',
               urgent: true,
             },
-            3.8,
+            6.2,
             2.6
           );
           return;
@@ -665,7 +666,7 @@ export class SkipperAdvisor {
               art: 'fight',
               urgent: true,
             },
-            3.8,
+            6.2,
             2.6
           );
         }

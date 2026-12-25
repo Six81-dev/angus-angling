@@ -295,7 +295,7 @@ export class GameEngine {
     }
   }
 
-  private showToast(msg: string, duration = 2.8): void {
+  private showToast(msg: string, duration = 4.5): void {
     this.toastMessage = msg;
     this.toastTimer = duration;
     this.emitHud();
@@ -306,7 +306,7 @@ export class GameEngine {
     theme: CalloutTheme,
     subtext?: string,
     art?: SkipperArt,
-    duration = 1.45
+    duration = 2.2
   ): void {
     this.actionCallout = {
       id: ++this.calloutSeq,
@@ -382,7 +382,7 @@ export class GameEngine {
         'handoff',
         LURES[nextLure].name,
         'handoff',
-        2.3
+        3.0
       );
       this.emitHud();
     } else if (action.kind === 'weather' && action.value) {
@@ -402,7 +402,7 @@ export class GameEngine {
     this.fishSystem.populateSpot(SPOTS[spotId]);
     this.persistSave();
     this.skipper.onSpotChanged(spotId, this.weather);
-    this.showToast(`Anchored at ${SPOTS[spotId].name}`);
+    this.showToast(`Anchored at ${SPOTS[spotId].name}`, 4.5);
     this.emitHud();
   }
 
@@ -413,7 +413,7 @@ export class GameEngine {
     if (this.phase !== 'title') {
       this.skipper.onWeatherChanged(weather);
     }
-    this.showToast(WEATHER_ECOLOGY[weather].biteNote, 3.0);
+    this.showToast(WEATHER_ECOLOGY[weather].biteNote, 4.5);
     this.emitHud();
   }
 
@@ -750,7 +750,7 @@ export class GameEngine {
     this.boat.impulseSway(0.45, -0.8);
     this.sound.playTwitch();
     this.skipper.onFishHooked();
-    this.pushCallout('FISH ON!', 'hooked', SPECIES[this.hookedFish.speciesId].name, undefined, 1.45);
+    this.pushCallout('FISH ON!', 'hooked', SPECIES[this.hookedFish.speciesId].name, undefined, 2.2);
     this.emitHud();
   }
 
@@ -1090,7 +1090,7 @@ export class GameEngine {
                     : spec.id === 'swimbait'
                       ? 'SLOW-ROLL'
                       : 'COBBLE HOP';
-            this.pushCallout('PERFECT CADENCE ★', 'cadence', cadenceSub, undefined, 1.15);
+            this.pushCallout('PERFECT CADENCE ★', 'cadence', cadenceSub, undefined, 2.1);
           }
         } else {
           this.goodCadenceHoldSec = Math.max(0, this.goodCadenceHoldSec - rawDt);
@@ -1173,7 +1173,7 @@ export class GameEngine {
         this.rodAngleQuality = 'bow';
         if (this.realClockSec - this.lastSkillCalloutAt >= 4.5) {
           this.lastSkillCalloutAt = this.realClockSec;
-          this.pushCallout('BOWED TO JUMP!', 'skill', 'HOOK PROTECTED', undefined, 1.1);
+          this.pushCallout('BOWED TO JUMP!', 'skill', 'HOOK PROTECTED', undefined, 2.0);
         }
       } else if (isCounterAngle) {
         this.rodAngleQuality = 'counter';
@@ -1183,7 +1183,7 @@ export class GameEngine {
           this.realClockSec - this.lastSkillCalloutAt >= 4.5
         ) {
           this.lastSkillCalloutAt = this.realClockSec;
-          this.pushCallout('PERFECT COUNTER!', 'skill', 'DRAINING STAMINA', undefined, 1.1);
+          this.pushCallout('PERFECT COUNTER!', 'skill', 'DRAINING STAMINA', undefined, 2.0);
         }
       } else if (isLifting) {
         this.rodAngleQuality = 'lift';
@@ -1277,36 +1277,36 @@ export class GameEngine {
           this.triggerSlowMo(0.28, 0.58, 0.14);
           this.env.spawnBubbles(fish.position, 18, 0.5);
           this.sound.playStrike();
-          this.pushCallout('STRIKE!', 'strike', 'LIFT ROD OR TAP JIG!', undefined, 1.15);
+          this.pushCallout('STRIKE!', 'strike', 'LIFT ROD OR TAP JIG!', undefined, 1.6);
           this.emitHud();
         },
         onFollowTurnAway: (fish) => {
           this.strikeCooldown = 2.6;
           this.skipper.onFollowTurnAway(fish.speciesId, this.buildAdvisorContext());
-          this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 1.8);
+          this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 4.2);
         },
         onBreach: () => {
           this.triggerSlowMo(0.38, 0.65, 0.18);
           this.sound.playBreachSplash();
-          this.pushCallout('AIRBORNE BREACH!', 'breach', 'BOW ROD DOWN!', undefined, 1.5);
+          this.pushCallout('AIRBORNE BREACH!', 'breach', 'BOW ROD DOWN!', undefined, 2.2);
         },
         onTailWalk: () => {
           this.triggerSlowMo(0.45, 0.45, 0.14);
           this.sound.playBreachSplash();
-          this.pushCallout('TAIL-WALKING!', 'breach', 'KEEP BOWED!', undefined, 1.3);
+          this.pushCallout('TAIL-WALKING!', 'breach', 'KEEP BOWED!', undefined, 2.0);
         },
         onFightPhaseChange: (fish, nextPhase) => {
           const prevPhase = this.currentFightPhase;
           this.currentFightPhase = nextPhase;
           if (nextPhase === 'deep-dive') {
-            this.pushCallout('DEEP DIVE!', 'dive', 'LIFT STICK TO PUMP', undefined, 1.25);
+            this.pushCallout('DEEP DIVE!', 'dive', 'LIFT STICK TO PUMP', undefined, 2.1);
           } else if (nextPhase === 'power-run' && prevPhase !== null) {
             this.pushCallout(
               'POWER RUN!',
               'run',
               fish.runDir > 0 ? 'PULL STICK RIGHT' : 'PULL STICK LEFT',
               undefined,
-              1.2
+              2.1
             );
           }
         },
