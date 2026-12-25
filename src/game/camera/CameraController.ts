@@ -56,13 +56,14 @@ export class CameraController {
       lerpRate = 2.4;
     } else if (mode === 'boat') {
       // First-person bow casting deck framing red Lowe bow, elevated Lowrance HDS-9, trolling motor & Fuji-guided rod
+      // (+Z bow means -X is screen right)
       this.desiredPos.set(
-        0.04 + aimX * 0.24,
+        0.04 - aimX * 0.24,
         2.36 + boatY + aimY * 0.08,
         -0.55
       );
       this.desiredLook.set(
-        aimX * 13.5,
+        -aimX * 13.5,
         -1.35 - aimY * 3.2,
         14.6
       );
@@ -79,7 +80,7 @@ export class CameraController {
     } else if (mode === 'underwater') {
       // SIGNATURE MECHANIC: Cinematic 3/4 front-side hero tracking angle below the surface!
       // Shows BOTH the lure's vivid wobble/flash/kick AND any stalking fish right behind it.
-      const orbitAngle = aimX * 1.15;
+      const orbitAngle = -aimX * 1.15;
       const camDist = 2.4;
       const boatSideDir = new THREE.Vector3(0, 0, 2.2).sub(lurePos);
       boatSideDir.y = 0;

@@ -2551,7 +2551,8 @@ export class LoweBoat {
     );
 
     // Rod aims smoothly toward cast direction, swings laterally with right thumb stick, and pumps up/down
-    this.rodPivot.rotation.y = params.aimYaw * 0.65 + this.rodSidePull * 0.58;
+    // (+Z forward means -X and negative Y rotation swing the rod tip to screen right)
+    this.rodPivot.rotation.y = -(params.aimYaw * 0.65 + this.rodSidePull * 0.58);
     this.rodPivot.rotation.x = -0.34 - this.rodCharge * 0.65 - this.rodBend * 0.16 - this.rodLift * 0.34;
 
     // Update flexing 18-segment graphite spline & Fuji guide transforms in-place
@@ -2559,7 +2560,7 @@ export class LoweBoat {
       const t = i / this.rodSegments;
       const flex = t * t * (0.95 * this.rodBend + 0.12 * this.rodCharge + Math.max(0, this.rodLift) * 0.14);
       const droopY = -flex * 0.78;
-      const swayX = flex * this.rodSidePull * 0.48;
+      const swayX = -flex * this.rodSidePull * 0.48;
       this.rodPoints[i].set(swayX, droopY, t * this.rodLen - flex * 0.18);
     }
 

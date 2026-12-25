@@ -681,7 +681,7 @@ export class GameEngine {
     // Update aim reticle raycast onto river surface (or thumb stick aiming when active)
     if (this.phase === 'ready' || this.phase === 'charging') {
       if (this.rodStickActive) {
-        const clampedX = THREE.MathUtils.clamp(this.rodStickX * 18, -22, 22);
+        const clampedX = THREE.MathUtils.clamp(-this.rodStickX * 18, -22, 22); // +Z bow: -X is screen right
         const clampedZ = THREE.MathUtils.clamp(24 + this.rodStickY * 14, 10, 40);
         this.aimWorld.set(clampedX, 0.06, clampedZ);
         this.aimReticle.position.copy(this.aimWorld);
@@ -812,7 +812,8 @@ export class GameEngine {
       const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
 
       // Right thumb-stick fighting bonuses: counter-pull opposite run, lift/pump, bow on breach
-      const isCounterAngle = this.rodStickActive && activeSidePull * fish.runDir < -0.25;
+      // fish.runDir > 0 swims toward +X (screen left), so pulling right (activeSidePull > 0) counters it
+      const isCounterAngle = this.rodStickActive && activeSidePull * fish.runDir > 0.25;
       const isLifting = this.rodStickActive && activeRodLift > 0.35;
       const isBowingBreach = this.rodStickActive && fish.breaching && activeRodLift < -0.2;
 

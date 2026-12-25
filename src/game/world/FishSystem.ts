@@ -1983,7 +1983,8 @@ export class FishSystem {
     }
 
     const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
-    const counterFactor = rodSidePull * fish.runDir < -0.25 ? 0.56 : 1.0;
+    // fish.runDir > 0 swims toward +X (screen left), so pulling right (rodSidePull > 0) counters it
+    const counterFactor = rodSidePull * fish.runDir > 0.25 ? 0.56 : 1.0;
     const runStrength = spec.fightPower * (0.42 + staminaPct * 0.85) * counterFactor;
 
     // Lateral arcing dart + outward pull when fish has stamina

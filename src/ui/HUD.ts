@@ -550,9 +550,9 @@ export class HUD {
     const rightArc = this.root.querySelector('#stick-guide-right');
     const knob = this.root.querySelector('#rod-stick-knob');
     if (leftArc && rightArc) {
-      // Counter-pull is OPPOSITE fish.runDir
-      leftArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir > 0);
-      rightArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir < 0);
+      // fish.runDir > 0 swims toward +X (screen LEFT) -> guide player to pull RIGHT
+      rightArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir > 0);
+      leftArc.classList.toggle('active', s.phase === 'fighting' && s.fishRunDir < 0);
     }
     if (knob) {
       knob.classList.toggle('great', s.phase === 'fighting' && s.rodAngleQuality !== 'neutral');
