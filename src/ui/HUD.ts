@@ -72,7 +72,7 @@ export class HUD {
       if (this.lastState) this.render(this.lastState, true);
       return;
     }
-    if (target.closest('#btn-livewell')) {
+    if (target.closest('#btn-livewell') || target.closest('#btn-captain-log')) {
       this.drawer = this.drawer === 'livewell' ? 'none' : 'livewell';
       if (this.lastState) this.render(this.lastState, true);
       return;
@@ -168,8 +168,13 @@ export class HUD {
       this.root.innerHTML = `
         <div class="title-overlay">
           <div class="title-brand">
-            <div class="title-eyebrow">Wolastoq · Fredericton, New Brunswick</div>
-            <h1 class="title-heading">ANGUS<br/>ANGLING</h1>
+            <div class="title-portrait-row">
+              <img src="./textures/angus_caricature.png" alt="Captain Angus caricature portrait" class="title-angus-portrait" />
+              <div>
+                <div class="title-eyebrow">Wolastoq · Fredericton, New Brunswick</div>
+                <h1 class="title-heading">ANGUS<br/>ANGLING</h1>
+              </div>
+            </div>
             <div class="title-rule"></div>
             <p class="title-sub">
               Cast from a red Lowe 165 Stinger aluminum bass boat beneath the Bill Thorpe Walking Bridge.
@@ -203,11 +208,16 @@ export class HUD {
           : '';
 
     this.root.innerHTML = `
-      <!-- Top Left: Spot, Weather, Triple Crown -->
+      <!-- Top Left: Captain Medallion, Spot, Weather, Triple Crown -->
       <div class="hud-top-left hud-interactive">
-        <div class="hud-panel spot-card">
-          <div class="spot-name">${spot.name}</div>
-          <div class="spot-sub">${spot.coordinates} · ${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</div>
+        <div class="hud-panel spot-card spot-card-with-captain">
+          <button id="btn-captain-log" class="captain-medallion-btn" title="Angus's Livewell & Log (L)" aria-label="Open Angus Livewell">
+            <img src="./textures/angus_caricature.png" alt="Capt. Angus" class="captain-medallion-img" />
+          </button>
+          <div>
+            <div class="spot-name">${spot.name}</div>
+            <div class="spot-sub">${spot.coordinates} · ${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</div>
+          </div>
         </div>
         <div class="hud-panel weather-strip">
           ${weathers
@@ -481,6 +491,13 @@ export class HUD {
               <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
             </div>
             <div class="drawer-body">
+              <div class="captain-profile-banner">
+                <img src="./textures/angus_caricature.png" alt="Captain Angus" class="captain-profile-img" />
+                <div>
+                  <div class="captain-profile-name">Captain Angus</div>
+                  <div class="captain-profile-stats">Total Logged: ${s.catchLog.length} · Triple Crown: ${s.tripleCrownCaught.length} / 3 · Lowe 165 Stinger</div>
+                </div>
+              </div>
               <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--amber);">Personal Bests</div>
               <div class="drawer-body drawer-grid-2" style="padding:0;">${pbHtml}</div>
               <div style="font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--amber);margin-top:10px;">Recent Catches</div>
@@ -519,7 +536,8 @@ export class HUD {
     return `
       <div class="drawer-backdrop hud-interactive">
         <div class="drawer-modal trophy-modal">
-          <div class="trophy-eyebrow">${s.newTripleCrownComplete ? 'WOLASTOQ TRIPLE CROWN COMPLETE!' : 'Landed Boat-Side'}</div>
+          <img src="./textures/angus_caricature.png" alt="Captain Angus celebrating catch" class="trophy-portrait" />
+          <div class="trophy-eyebrow">${s.newTripleCrownComplete ? 'WOLASTOQ TRIPLE CROWN COMPLETE!' : 'Angus Landed It Boat-Side!'}</div>
           <div class="trophy-species">${c.speciesName}</div>
           <div style="font-size:12px;color:var(--text-muted);">${c.spotName} · ${c.lureName}</div>
           <div class="trophy-badges">

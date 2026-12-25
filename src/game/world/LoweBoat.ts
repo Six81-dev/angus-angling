@@ -1316,6 +1316,28 @@ export class LoweBoat {
     consoleGroup.add(miniArm);
     consoleGroup.add(miniFF);
 
+    // --- Captain Angus Framed Medallion Plaque on Starboard Console ---
+    const badgeLoader = new THREE.TextureLoader();
+    const badgeTex = badgeLoader.load('./textures/angus_caricature.png');
+    badgeTex.colorSpace = THREE.SRGBColorSpace;
+    badgeTex.anisotropy = 8;
+
+    const plaqueBezel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.145, 0.15, 0.022, 32),
+      this.mats.chrome
+    );
+    plaqueBezel.rotation.z = Math.PI / 2;
+    plaqueBezel.position.set(0.37, 0.56, -0.02);
+    consoleGroup.add(plaqueBezel);
+
+    const plaqueFace = new THREE.Mesh(
+      new THREE.CircleGeometry(0.132, 32),
+      new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true })
+    );
+    plaqueFace.rotation.y = Math.PI / 2;
+    plaqueFace.position.set(0.383, 0.56, -0.02);
+    consoleGroup.add(plaqueFace);
+
     this.hullGroup.add(consoleGroup);
 
     // --- Mercury Chrome Side-Mount Throttle Binnacle ---
