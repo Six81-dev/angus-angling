@@ -106,6 +106,14 @@ export class GameEngine {
   private followingSpecies: string | null = null;
   private curiousCount = 0;
 
+  // Cinematic slow-motion & camera tracking velocity
+  private timeScale = 1.0;
+  private slowMoTarget = 1.0;
+  private slowMoTimer = 0;
+  private prevLurePos = new THREE.Vector3(0.4, 0.8, 3.6);
+  private lureFrameVel = new THREE.Vector3();
+  private actionVignetteEl: HTMLElement | null = null;
+
   // Catch & persistence
   private catchLog: CatchRecord[] = [];
   private personalBests: Partial<Record<SpeciesId, number>> = {};
@@ -123,6 +131,7 @@ export class GameEngine {
     this.container = container;
     this.onStateUpdate = onStateUpdate;
     this.onUnderwaterTransition = onUnderwaterTransition;
+    this.actionVignetteEl = document.getElementById('action-vignette');
 
     this.loadSave();
 
@@ -512,6 +521,21 @@ export class GameEngine {
     );
   }
 
+  private triggerSlowMo(scale: number, durationRealSec: number, shake = 0): void {
+    this.slowMoTarget = THREE.MathUtils.clamp(scale, 0.12, 1.0);
+    this.slowMoTimer = Math.max(this.slowMoTimer, durationRealSec);
+    if (shake > 0) this.cameraCtrl.addTrauma(shake);
+  }
+
+  private resetSlowMo(): void {
+    this.slowMoTimer = 0;
+    this.slowMoTarget = 1.0;
+    this.timeScale = 1.0;
+    if (this.actionVignetteEl) {
+      this.actionVignetteEl.style.opacity = '0';
+    }
+  }
+
   private cancelActiveCast(): void {
     if (this.hookedFish) {
       this.fishSystem.respawnFish(this.hookedFish);
@@ -521,6 +545,7 @@ export class GameEngine {
     this.strikeWindowTimer = 0;
     this.strikeCooldown = 0;
     this.resetPresentation();
+    this.resetSlowMo();
     this.lureRenderer.setVisible(false);
     this.fishSystem.resetNonFightFish();
     if (this.phase !== 'title') {
@@ -573,6 +598,8 @@ export class GameEngine {
 
     const start = this.boat.getRodTipWorldPosition(new THREE.Vector3());
     this.lurePos.copy(start);
+    this.prevLurePos.copy(start);
+    this.lureFrameVel.set(0, 0, 0);
 
     // Target cast point along aimed vector scaled cleanly by cast power
     const aimDir = new THREE.Vector3(this.aimWorld.x, 0, this.aimWorld.z);
@@ -609,6 +636,7 @@ export class GameEngine {
     this.phase = 'fighting';
     this.cameraMode = 'fight';
     this.manualSurfacePeek = false;
+    this.triggerSlowMo(0.18, 0.09, 0.28);
     this.env.spawnBubbles(this.hookedFish.position, 22, 0.65);
     this.boat.impulseSway(0.45, -0.8);
     this.sound.playTwitch();
@@ -617,6 +645,7 @@ export class GameEngine {
   }
 
   private finishCatch(fish: ActiveFish): void {
+    this.resetSlowMo();
     const spec = SPECIES[fish.speciesId];
     const prevPB = this.personalBests[fish.speciesId] ?? 0;
     const isPB = fish.weightLb > prevPB;
@@ -666,6 +695,7 @@ export class GameEngine {
   }
 
   private breakOrLoseFish(reason: string): void {
+    this.resetSlowMo();
     if (this.hookedFish) {
       this.hookedFish.state = 'spooked';
       this.hookedFish.stateTimer = 0;
@@ -796,12 +826,34 @@ export class GameEngine {
 
   private loop = (nowMs: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
+
+    // Cinematic time-scale ramp (bullet-time on strike/breach + brief impact hitstop on hookset)
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt);
+    }
+    const targetScale = this.slowMoTimer > 0 ? this.slowMoTarget : 1.0;
+    const scaleRate = this.slowMoTimer > 0 ? 18.0 : 4.5;
+    this.timeScale = THREE.MathUtils.lerp(
+      this.timeScale,
+      targetScale,
+      1 - Math.exp(-rawDt * scaleRate)
+    );
+    if (this.slowMoTimer <= 0 && Math.abs(1.0 - this.timeScale) < 0.005) {
+      this.timeScale = 1.0;
+    }
+    if (this.actionVignetteEl) {
+      const vig = THREE.MathUtils.clamp((1.0 - this.timeScale) * 1.25, 0, 0.92);
+      this.actionVignetteEl.style.opacity = vig > 0.01 ? vig.toFixed(3) : '0';
+    }
+
+    const dt = rawDt * this.timeScale;
     this.elapsedTime += dt;
+    this.prevLurePos.copy(this.lurePos);
 
     if (this.toastTimer > 0) {
-      this.toastTimer -= dt;
+      this.toastTimer -= rawDt;
       if (this.toastTimer <= 0) this.toastMessage = null;
     }
 
@@ -866,7 +918,7 @@ export class GameEngine {
       this.rodAngleQuality = 'neutral';
       // Smoothly transition into the signature UNDERWATER lure-action camera ~0.36s after splashdown
       if (this.underwaterDelayTimer > 0) {
-        this.underwaterDelayTimer -= dt;
+        this.underwaterDelayTimer -= rawDt;
         if (this.underwaterDelayTimer <= 0 && !this.manualSurfacePeek) {
           this.cameraMode = 'underwater';
         }
@@ -922,8 +974,12 @@ export class GameEngine {
         -Math.max(0.45, spec.minDepthM * 0.65)
       );
 
+      // Update camera velocity-lead vector from real frame displacement
+      const invDt = 1 / Math.max(0.001, dt);
+      this.lureFrameVel.subVectors(this.lurePos, this.prevLurePos).multiplyScalar(invDt);
+
       if (this.phase === 'strike') {
-        this.strikeWindowTimer -= dt;
+        this.strikeWindowTimer -= rawDt;
         if (this.strikeWindowTimer <= 0) {
           if (this.strikeFish) {
             this.strikeFish.state = 'spooked';
@@ -1012,6 +1068,7 @@ export class GameEngine {
       }
     } else {
       this.rodAngleQuality = 'neutral';
+      this.lureFrameVel.set(0, 0, 0);
     }
 
     // Update all 3D fish AI & animations
@@ -1035,6 +1092,7 @@ export class GameEngine {
           this.strikeFish = fish;
           this.strikeWindowTimer = this.strikeWindowDuration;
           this.phase = 'strike';
+          this.triggerSlowMo(0.28, 0.58, 0.14);
           this.env.spawnBubbles(fish.position, 18, 0.5);
           this.sound.playStrike();
           this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name} — LIFT ROD or TAP JIG!`, 1.4);
@@ -1045,11 +1103,15 @@ export class GameEngine {
           this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 1.8);
         },
         onBreach: (fish) => {
+          this.triggerSlowMo(0.36, 0.68, 0.16);
           this.sound.playBreachSplash();
           this.showToast(`${SPECIES[fish.speciesId].name} BREACHING!`, 1.6);
         },
         onSplash: (x, z, amp) => {
           this.env.triggerSplash(x, z, amp);
+          if (this.phase === 'fighting') {
+            this.cameraCtrl.addTrauma(0.16);
+          }
         },
       },
     });
@@ -1095,11 +1157,11 @@ export class GameEngine {
             : 0.35,
     });
 
-    // Update camera & check surface crossing for seamless water dive effect
+    // Update camera on real-time rawDt so tracking stays razor-sharp even in slow-motion!
     const camAimX = this.rodStickActive ? this.rodStickX : this.mouseNdc.x;
     const camAimY = this.rodStickActive ? -this.rodStickY : this.mouseNdc.y;
     const camResult = this.cameraCtrl.update({
-      dt,
+      dt: rawDt,
       time: this.elapsedTime,
       mode: this.cameraMode,
       spotId: this.spotId,
@@ -1107,8 +1169,16 @@ export class GameEngine {
       aimX: camAimX,
       aimY: camAimY,
       lurePos: this.lurePos,
+      lureVel: this.lureFrameVel,
+      isReeling,
+      retrieveSpeed: this.retrieveSpeed,
+      nearbyFishPos: aiStats.focusFishPos,
+      nearbyFishDist: aiStats.focusFishDist,
+      isStrike: this.phase === 'strike',
       fishPos: this.hookedFish ? this.hookedFish.position : null,
+      fishBodyLen: this.hookedFish ? this.hookedFish.bodyLen : undefined,
       fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
+      tension: this.tension,
       onCrossSurface: (submerged) => {
         this.isUnderwater = submerged;
         this.env.setUnderwaterState(submerged, 1);

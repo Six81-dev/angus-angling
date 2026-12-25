@@ -1787,6 +1787,9 @@ export class FishSystem {
     followingCount: number;
     followingSpecies: string | null;
     curiousCount: number;
+    focusFishPos: THREE.Vector3 | null;
+    focusFishDist: number;
+    focusFishState: FishAIState | null;
   } {
     const {
       dt,
@@ -1804,6 +1807,11 @@ export class FishSystem {
     let followingSpecies: string | null = null;
     let curiousCount = 0;
     let hasActiveFollower = false;
+
+    let focusPriority = -1;
+    let focusFishDist = Infinity;
+    let focusFishState: FishAIState | null = null;
+    let focusFishPos: THREE.Vector3 | null = null;
 
     for (const f of this.fishes) {
       if (f.state === 'follow' || f.state === 'strike') {
@@ -1842,6 +1850,34 @@ export class FishSystem {
           fish.state = 'patrol';
           fish.stateTimer = 0;
           fish.interest = 0;
+        }
+      } else if (fish.state === 'strike' && lurePos && !hookedFish) {
+        // Dramatic visual strike lunge toward lure during slow-motion hit window
+        const dist = fish.position.distanceTo(lurePos);
+        this.tempVec.copy(lurePos).sub(fish.position);
+        const flatDist = Math.hypot(this.tempVec.x, this.tempVec.z);
+        const targetYaw = Math.atan2(this.tempVec.x, this.tempVec.z);
+        fish.headingYaw = lerpAngle(fish.headingYaw, targetYaw, dt * 14.0);
+
+        const stopOffset = fish.bodyLen * 0.44;
+        if (flatDist > stopOffset) {
+          const step = Math.min(flatDist - stopOffset, spec.speedMs * 2.6 * dt);
+          fish.position.x += Math.sin(targetYaw) * step;
+          fish.position.z += Math.cos(targetYaw) * step;
+        }
+        fish.position.y = THREE.MathUtils.lerp(
+          fish.position.y,
+          THREE.MathUtils.clamp(lurePos.y, minY, maxY),
+          Math.min(1, dt * 12.0)
+        );
+        fish.swimPhase += dt * 18;
+        this.animateBodyUndulation(fish, 1.6, 0.32);
+
+        if (4 > focusPriority || (4 === focusPriority && dist < focusFishDist)) {
+          focusPriority = 4;
+          focusFishDist = dist;
+          focusFishState = 'strike';
+          focusFishPos = fish.position.clone();
         }
       } else if (lureActive && lurePos && !hookedFish) {
         const dist = fish.position.distanceTo(lurePos);
@@ -1965,6 +2001,19 @@ export class FishSystem {
             fish.interest = 0;
           }
         }
+
+        // Track highest-priority nearby fish for camera proximity framing
+        let pri = -1;
+        if (fish.state === 'strike') pri = 4;
+        else if (fish.state === 'follow') pri = 3;
+        else if (fish.state === 'curious') pri = 2;
+        else if (fish.state === 'patrol' && dist < 5.5) pri = 1;
+        if (pri > 0 && (pri > focusPriority || (pri === focusPriority && dist < focusFishDist))) {
+          focusPriority = pri;
+          focusFishDist = dist;
+          focusFishState = fish.state;
+          focusFishPos = fish.position.clone();
+        }
       } else {
         if (fish.state !== 'patrol') {
           fish.state = 'patrol';
@@ -2005,7 +2054,14 @@ export class FishSystem {
       }
     }
 
-    return { followingCount, followingSpecies, curiousCount };
+    return {
+      followingCount,
+      followingSpecies,
+      curiousCount,
+      focusFishPos,
+      focusFishDist: Number.isFinite(focusFishDist) ? focusFishDist : 99,
+      focusFishState,
+    };
   }
 
   private stepPatrol(
