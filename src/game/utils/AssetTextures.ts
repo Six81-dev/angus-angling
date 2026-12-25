@@ -78,13 +78,18 @@ export function getFishPBR(speciesId: SpeciesId): {
 } {
   const base = SPECIES_TEX_FILE[speciesId];
   return {
-    map: loadTex(`${base}.jpg`, { srgb: true, clamp: true }),
-    normalMap: loadTex(`${base}_normal.png`, { srgb: false, clamp: true }),
+    map: loadTex(`${base}.webp`, { srgb: true, clamp: true }),
+    normalMap: loadTex(`${base}_normal.webp`, { srgb: false, clamp: true }),
   };
 }
 
-export function getFishFinCutout(): THREE.Texture {
-  return loadTex('fish_fin.png', { srgb: true, clamp: true, cutout: true });
+export type FinTexture = 'fin_soft' | 'fin_spiny' | 'fin_spotted';
+
+/** Eight fin rays, tiling sideways; v runs from the fin root (0) to its edge (1). */
+export function getFinTexture(kind: FinTexture): THREE.Texture {
+  const tex = loadTex(`${kind}.webp`, { srgb: true, cutout: true });
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function getRiverbedPBR(repeat = 14): {

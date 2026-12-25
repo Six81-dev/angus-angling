@@ -10,8 +10,19 @@ import {
 } from '../types';
 import { SPECIES } from '../data/species';
 import { WEATHER_ECOLOGY } from '../data/weather';
-import { getFishFinCutout, getFishPBR } from '../utils/AssetTextures';
+import { FinTexture, getFinTexture, getFishPBR } from '../utils/AssetTextures';
 import { getRiverbedHeight } from './Environment';
+import {
+  FISH_ANATOMY,
+  FishDims,
+  buildBody,
+  buildEyes,
+  buildFin,
+  buildJaw,
+  sampleSection,
+  surfaceNormal,
+  surfacePoint,
+} from './FishAnatomy';
 
 export interface ActiveFish {
   id: string;
@@ -101,20 +112,6 @@ interface FishRig {
   headCounterYaw: number;
 }
 
-interface BodySample {
-  topY: number;
-  botY: number;
-  halfW: number;
-  centerY: number;
-}
-
-interface EyePlacement {
-  s: number;
-  yFrac: number;
-  radiusFrac: number;
-  forwardTilt: number;
-}
-
 interface SpeciesSkinTuning {
   metalness: number;
   roughness: number;
@@ -122,92 +119,76 @@ interface SpeciesSkinTuning {
   clearcoatRoughness: number;
   normalScale: number;
   envMapIntensity: number;
-  finTintMixWhite: number;
-  finOpacity: number;
 }
 
-const BODY_RINGS = 36;
-const BODY_SEGS = 22;
-
 const SKIN_TUNING: Record<SpeciesId, SpeciesSkinTuning> = {
-  smallmouth: {
-    metalness: 0.34,
-    roughness: 0.24,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    normalScale: 1.0,
-    envMapIntensity: 1.15,
-    finTintMixWhite: 0.08,
-    finOpacity: 0.9,
-  },
-  muskie: {
-    metalness: 0.24,
-    roughness: 0.26,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    normalScale: 1.0,
-    envMapIntensity: 1.05,
-    finTintMixWhite: 0.06,
-    finOpacity: 0.9,
-  },
-  'striped-bass': {
-    metalness: 0.64,
-    roughness: 0.19,
-    clearcoat: 0.95,
-    clearcoatRoughness: 0.1,
-    normalScale: 1.0,
-    envMapIntensity: 1.4,
-    finTintMixWhite: 0.22,
-    finOpacity: 0.88,
-  },
-  sturgeon: {
-    metalness: 0.16,
-    roughness: 0.4,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    normalScale: 1.35,
-    envMapIntensity: 1.0,
-    finTintMixWhite: 0.1,
-    finOpacity: 0.92,
-  },
-  pickerel: {
-    metalness: 0.28,
-    roughness: 0.24,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    normalScale: 1.0,
-    envMapIntensity: 1.1,
-    finTintMixWhite: 0.08,
-    finOpacity: 0.89,
-  },
-  perch: {
-    metalness: 0.36,
-    roughness: 0.23,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    normalScale: 1.0,
-    envMapIntensity: 1.2,
-    finTintMixWhite: 0.04,
-    finOpacity: 0.92,
-  },
+  smallmouth: { metalness: 0.08, roughness: 0.42, clearcoat: 0.4, clearcoatRoughness: 0.28, normalScale: 0.75, envMapIntensity: 1.0 },
+  muskie: { metalness: 0.08, roughness: 0.4, clearcoat: 0.42, clearcoatRoughness: 0.28, normalScale: 0.6, envMapIntensity: 1.0 },
+  'striped-bass': { metalness: 0.32, roughness: 0.34, clearcoat: 0.6, clearcoatRoughness: 0.18, normalScale: 0.65, envMapIntensity: 1.2 },
+  sturgeon: { metalness: 0.02, roughness: 0.52, clearcoat: 0.45, clearcoatRoughness: 0.3, normalScale: 0.9, envMapIntensity: 0.95 },
+  pickerel: { metalness: 0.1, roughness: 0.4, clearcoat: 0.42, clearcoatRoughness: 0.28, normalScale: 0.6, envMapIntensity: 1.0 },
+  perch: { metalness: 0.1, roughness: 0.4, clearcoat: 0.4, clearcoatRoughness: 0.28, normalScale: 0.75, envMapIntensity: 1.05 },
 };
 
-const EYE_PLACEMENT: Record<SpeciesId, EyePlacement> = {
-  smallmouth: { s: 0.145, yFrac: 0.25, radiusFrac: 0.112, forwardTilt: 0.22 },
-  muskie: { s: 0.185, yFrac: 0.29, radiusFrac: 0.125, forwardTilt: 0.3 },
-  'striped-bass': { s: 0.14, yFrac: 0.24, radiusFrac: 0.105, forwardTilt: 0.24 },
-  sturgeon: { s: 0.175, yFrac: 0.26, radiusFrac: 0.085, forwardTilt: 0.18 },
-  pickerel: { s: 0.182, yFrac: 0.3, radiusFrac: 0.132, forwardTilt: 0.3 },
-  perch: { s: 0.132, yFrac: 0.26, radiusFrac: 0.132, forwardTilt: 0.22 },
+interface MedianFinCfg {
+  side: 'dorsal' | 'anal';
+  s0: number;
+  s1: number;
+  /** Tallest ray, as a fraction of body height. */
+  h: number;
+  /** Outline: where the fin peaks, and its relative height at each end. */
+  peak: number;
+  start: number;
+  end: number;
+  /** Ray lean at the front and back, radians from vertical. */
+  lean0: number;
+  lean1: number;
+  rays: number;
+  spiny?: boolean;
+  tint?: (f: number, t: number, c: THREE.Color) => void;
+}
+
+/** Fin edge height: rises from `start` to 1 at `peak`, then falls to `end`. */
+function finOutline(f: number, peak: number, start: number, end: number): number {
+  if (f <= peak) return start + (1 - start) * Math.sin((f / peak) * Math.PI * 0.5);
+  const t = (f - peak) / (1 - peak);
+  return end + (1 - end) * Math.pow(Math.cos(t * Math.PI * 0.5), 0.85);
+}
+
+/** Dark blotch at the rear of a yellow perch's spiny dorsal. */
+const perchBlotch = (f: number, t: number, c: THREE.Color): void => {
+  const k = Math.exp(-Math.pow((f - 0.86) / 0.12, 2) - Math.pow((t - 0.45) / 0.35, 2));
+  c.multiplyScalar(1 - 0.8 * k);
 };
 
-const GILL_CENTER_S: Record<SpeciesId, number> = {
-  smallmouth: 0.275,
-  muskie: 0.295,
-  'striped-bass': 0.265,
-  sturgeon: 0.28,
-  pickerel: 0.29,
-  perch: 0.26,
+const MEDIAN_FINS: Record<SpeciesId, MedianFinCfg[]> = {
+  smallmouth: [
+    { side: 'dorsal', s0: 0.35, s1: 0.605, h: 0.2, peak: 0.45, start: 0.35, end: 0.42, lean0: 0.55, lean1: 0.8, rays: 10, spiny: true },
+    { side: 'dorsal', s0: 0.6, s1: 0.8, h: 0.33, peak: 0.42, start: 0.55, end: 0.32, lean0: 0.5, lean1: 1.05, rays: 14 },
+    { side: 'anal', s0: 0.645, s1: 0.8, h: 0.29, peak: 0.42, start: 0.4, end: 0.3, lean0: 0.55, lean1: 1.05, rays: 12 },
+  ],
+  'striped-bass': [
+    { side: 'dorsal', s0: 0.345, s1: 0.535, h: 0.36, peak: 0.3, start: 0.35, end: 0.08, lean0: 0.45, lean1: 0.95, rays: 9, spiny: true },
+    { side: 'dorsal', s0: 0.575, s1: 0.765, h: 0.33, peak: 0.16, start: 0.7, end: 0.22, lean0: 0.55, lean1: 1.05, rays: 13 },
+    { side: 'anal', s0: 0.625, s1: 0.775, h: 0.31, peak: 0.18, start: 0.6, end: 0.22, lean0: 0.55, lean1: 1.05, rays: 12 },
+  ],
+  perch: [
+    { side: 'dorsal', s0: 0.315, s1: 0.56, h: 0.32, peak: 0.36, start: 0.45, end: 0.12, lean0: 0.35, lean1: 0.85, rays: 13, spiny: true, tint: perchBlotch },
+    { side: 'dorsal', s0: 0.59, s1: 0.76, h: 0.27, peak: 0.24, start: 0.6, end: 0.25, lean0: 0.5, lean1: 1.0, rays: 14 },
+    { side: 'anal', s0: 0.64, s1: 0.755, h: 0.28, peak: 0.3, start: 0.6, end: 0.3, lean0: 0.5, lean1: 1.0, rays: 9 },
+  ],
+  muskie: [
+    { side: 'dorsal', s0: 0.745, s1: 0.885, h: 0.5, peak: 0.42, start: 0.4, end: 0.38, lean0: 0.5, lean1: 1.0, rays: 18 },
+    { side: 'anal', s0: 0.765, s1: 0.89, h: 0.46, peak: 0.42, start: 0.4, end: 0.38, lean0: 0.5, lean1: 1.0, rays: 16 },
+  ],
+  pickerel: [
+    { side: 'dorsal', s0: 0.75, s1: 0.88, h: 0.48, peak: 0.42, start: 0.4, end: 0.4, lean0: 0.5, lean1: 1.0, rays: 16 },
+    { side: 'anal', s0: 0.77, s1: 0.885, h: 0.44, peak: 0.42, start: 0.4, end: 0.4, lean0: 0.5, lean1: 1.0, rays: 14 },
+  ],
+  sturgeon: [
+    { side: 'dorsal', s0: 0.795, s1: 0.905, h: 0.46, peak: 0.16, start: 0.6, end: 0.25, lean0: 0.65, lean1: 1.1, rays: 18 },
+    { side: 'anal', s0: 0.835, s1: 0.905, h: 0.36, peak: 0.2, start: 0.6, end: 0.3, lean0: 0.75, lean1: 1.1, rays: 12 },
+  ],
 };
 
 /**
@@ -224,290 +205,6 @@ const WEIGHT_ALLOMETRY: Record<SpeciesId, { div: number; exp: number; tailFrac: 
   perch: { div: 2200, exp: 3.12, tailFrac: 0.21 },
 };
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
-/**
- * Species-accurate longitudinal profile sampled at s in [0, 1]
- * (s = 0 is nose tip at +Z, s = 1 is caudal peduncle at -Z).
- * Returned values are normalized half-extents relative to body height / width.
- */
-function sampleSpeciesProfile(speciesId: SpeciesId, s: number): BodySample {
-  let topY = 1.0;
-  let botY = -1.0;
-  let halfW = 1.0;
-  let centerY = 0;
-
-  if (speciesId === 'smallmouth') {
-    // Deep muscular bronzeback shoulders, arched dorsal crest, thick football torso & sturdy peduncle
-    if (s < 0.36) {
-      const t = s / 0.36;
-      const arch = Math.pow(t, 0.48);
-      topY = 0.09 + arch * 1.02;
-      botY = -0.11 - Math.pow(t, 0.52) * 1.04;
-      halfW = 0.18 + Math.pow(t, 0.45) * 0.98;
-      centerY = (1 - t) * -0.05;
-    } else {
-      const t = (s - 0.36) / 0.64;
-      const taper = Math.pow(1 - t, 0.64);
-      const peduncle = smoothstep(0.68, 1.0, s);
-      topY = 0.31 + taper * 0.8 - peduncle * 0.02;
-      botY = -0.3 - Math.pow(1 - t, 0.62) * 0.85;
-      halfW = 0.28 + Math.pow(1 - t, 0.66) * 0.92;
-    }
-    const shoulder = Math.exp(-Math.pow((s - 0.38) / 0.2, 2));
-    halfW += shoulder * 0.14;
-    botY -= shoulder * 0.06;
-  } else if (speciesId === 'muskie') {
-    // Broad-shouldered muscular Esox torpedo with dramatic flattened duckbill snout
-    if (s < 0.21) {
-      const t = s / 0.21;
-      const billCurve = Math.pow(t, 0.44);
-      topY = 0.07 + billCurve * 0.5 + smoothstep(0.11, 0.21, s) * 0.28;
-      botY = -0.06 - Math.pow(t, 0.52) * 0.52 - smoothstep(0.1, 0.21, s) * 0.22;
-      halfW = 0.22 + Math.pow(t, 0.34) * 0.78;
-      centerY = (1 - t) * -0.04;
-    } else if (s < 0.68) {
-      const t = (s - 0.21) / 0.47;
-      const barrel = Math.sin(t * Math.PI * 0.84);
-      topY = 0.85 + barrel * 0.24;
-      botY = -0.8 - barrel * 0.3;
-      halfW = 1.0 + barrel * 0.22;
-    } else {
-      const t = (s - 0.68) / 0.32;
-      const fade = Math.pow(1 - t, 0.66);
-      topY = 0.34 + fade * 0.7;
-      botY = -0.32 - fade * 0.7;
-      halfW = 0.32 + Math.pow(1 - t, 0.68) * 0.82;
-    }
-  } else if (speciesId === 'pickerel') {
-    // Muscular emerald ambush silhouette with sharp duckbill jaw and solid flank
-    if (s < 0.2) {
-      const t = s / 0.2;
-      topY = 0.06 + Math.pow(t, 0.44) * 0.48 + smoothstep(0.11, 0.2, s) * 0.28;
-      botY = -0.06 - Math.pow(t, 0.52) * 0.5 - smoothstep(0.1, 0.2, s) * 0.22;
-      halfW = 0.2 + Math.pow(t, 0.36) * 0.76;
-      centerY = (1 - t) * -0.04;
-    } else if (s < 0.68) {
-      const t = (s - 0.2) / 0.48;
-      const barrel = Math.sin(t * Math.PI * 0.85);
-      topY = 0.82 + barrel * 0.22;
-      botY = -0.78 - barrel * 0.27;
-      halfW = 0.96 + barrel * 0.2;
-    } else {
-      const t = (s - 0.68) / 0.32;
-      const fade = Math.pow(1 - t, 0.66);
-      topY = 0.31 + fade * 0.68;
-      botY = -0.3 - fade * 0.66;
-      halfW = 0.29 + Math.pow(1 - t, 0.68) * 0.8;
-    }
-  } else if (speciesId === 'striped-bass') {
-    // Powerful thick-shouldered chrome torpedo built for Fundy tidal current
-    if (s < 0.34) {
-      const t = s / 0.34;
-      const forehead = smoothstep(0.0, 0.28, s);
-      topY = 0.09 + Math.pow(t, 0.45) * 0.82 + forehead * 0.18;
-      botY = -0.1 - Math.pow(t, 0.52) * 0.96;
-      halfW = 0.16 + Math.pow(t, 0.46) * 0.98;
-      centerY = (1 - t) * -0.06;
-    } else {
-      const t = (s - 0.34) / 0.66;
-      const curve = Math.pow(1 - t, 0.66);
-      topY = 0.27 + curve * 0.82;
-      botY = -0.26 - Math.pow(1 - t, 0.64) * 0.84;
-      halfW = 0.26 + Math.pow(1 - t, 0.68) * 0.92;
-    }
-    const bellyFull = Math.exp(-Math.pow((s - 0.42) / 0.22, 2));
-    botY -= bellyFull * 0.07;
-    halfW += bellyFull * 0.1;
-  } else if (speciesId === 'sturgeon') {
-    // Shovel rostrum snout, stout armored pentagonal torso, flat underside, upturned tail shaft
-    if (s < 0.18) {
-      const t = s / 0.18;
-      topY = 0.07 + Math.pow(t, 0.58) * 0.55;
-      botY = -0.06 - Math.pow(t, 0.72) * 0.42;
-      halfW = 0.22 + Math.pow(t, 0.38) * 0.76;
-      centerY = -0.08 + smoothstep(0.1, 0.18, s) * 0.05;
-    } else if (s < 0.42) {
-      const t = (s - 0.18) / 0.24;
-      const rise = smoothstep(0, 1, t);
-      topY = 0.62 + rise * 0.54;
-      botY = -0.48 - rise * 0.32;
-      halfW = 0.98 + rise * 0.28;
-      centerY = -0.03 * (1 - rise);
-    } else {
-      const t = (s - 0.42) / 0.58;
-      const armor = Math.pow(1 - t, 0.65);
-      topY = 0.25 + armor * 0.91;
-      botY = -0.18 - Math.pow(1 - t, 0.68) * 0.62;
-      halfW = 0.24 + Math.pow(1 - t, 0.68) * 1.02;
-      // Subtle upward heterocercal sweep along the caudal shaft
-      centerY = smoothstep(0.76, 1.0, s) * 0.34;
-    }
-  } else {
-    // Yellow Perch: plump high-backed humped panfish profile
-    if (s < 0.32) {
-      const t = s / 0.32;
-      const hump = smoothstep(0.08, 0.32, s);
-      topY = 0.09 + Math.pow(t, 0.48) * 0.85 + hump * 0.28;
-      botY = -0.1 - Math.pow(t, 0.54) * 0.92;
-      halfW = 0.16 + Math.pow(t, 0.48) * 0.96;
-      centerY = (1 - t) * -0.06;
-    } else {
-      const t = (s - 0.32) / 0.68;
-      const back = Math.pow(1 - t, 0.62);
-      topY = 0.28 + back * 0.94;
-      botY = -0.26 - Math.pow(1 - t, 0.64) * 0.78;
-      halfW = 0.25 + Math.pow(1 - t, 0.68) * 0.92;
-    }
-    const belly = Math.exp(-Math.pow((s - 0.4) / 0.2, 2));
-    halfW += belly * 0.1;
-    botY -= belly * 0.06;
-  }
-
-  return {
-    topY: Math.max(0.05, topY),
-    botY: Math.min(-0.04, botY),
-    halfW: Math.max(0.06, halfW),
-    centerY,
-  };
-}
-
-/**
- * Evaluates a point (x, y, z) on the anatomical loft surface for normalized
- * longitudinal coordinate s in [0, 1] and circumferential angle theta in [0, 2*PI]
- * (theta = 0 dorsal +Y, PI/2 right +X, PI belly -Y, 3*PI/2 left -X).
- */
-function sampleBodySurfacePoint(
-  speciesId: SpeciesId,
-  len: number,
-  height: number,
-  width: number,
-  s: number,
-  theta: number
-): THREE.Vector3 {
-  const prof = sampleSpeciesProfile(speciesId, s);
-  const sinT = Math.sin(theta);
-  const cosT = Math.cos(theta);
-  const absTheta = theta <= Math.PI ? theta : Math.PI * 2 - theta; // [0..PI]
-
-  const z = (0.5 - s) * len;
-  let rx = sinT * prof.halfW * (width * 0.5);
-  let ry = (cosT >= 0 ? cosT * prof.topY : cosT * Math.abs(prof.botY)) * (height * 0.5);
-
-  if (speciesId === 'sturgeon') {
-    // True pentagonal armored cross-section with flat benthic belly and 5 raised bony keels
-    const torsoBlend = smoothstep(0.08, 0.24, s) * (1 - 0.35 * smoothstep(0.84, 1.0, s));
-    const dorsalKeel = Math.exp(-Math.pow(absTheta / 0.22, 2)) * 0.14;
-    const upperKeel = Math.exp(-Math.pow((absTheta - 1.18) / 0.26, 2)) * 0.13;
-    const lowerKeel = Math.exp(-Math.pow((absTheta - 2.18) / 0.26, 2)) * 0.12;
-    const ridgeScale = 1 + (dorsalKeel + upperKeel + lowerKeel) * torsoBlend;
-
-    rx *= ridgeScale;
-    ry *= ridgeScale;
-
-    // Flatten the underside aggressively for benthic bottom-hugging silhouette
-    if (cosT < 0) {
-      const flat = THREE.MathUtils.lerp(1.0, 0.58, smoothstep(0.14, 0.32, s));
-      const bellyBand = smoothstep(1.75, 2.5, absTheta);
-      ry *= THREE.MathUtils.lerp(1.0, flat, 0.55 + bellyBand * 0.45);
-      // Widen lower ventrolateral corners slightly to sell pentagonal cross-section
-      rx *= 1 + bellyBand * (1 - smoothstep(2.55, Math.PI, absTheta)) * 0.2 * torsoBlend;
-    }
-    // Flatten duck/shovel rostrum from top & bottom
-    if (s < 0.18) {
-      const bill = 1 - smoothstep(0.06, 0.18, s);
-      rx *= 1 + bill * 0.18;
-      if (cosT < 0) ry *= 1 - bill * 0.35;
-    }
-  } else {
-    // Subtle anatomical lateral sculpting: slightly sharper dorsal ridge, plumper lower flank
-    const dorsalTighten = Math.exp(-Math.pow(absTheta / 0.55, 2)) * 0.1;
-    rx *= 1 - dorsalTighten;
-    if (cosT < 0) {
-      rx *= 1 + (1 - Math.abs(cosT)) * 0.05;
-    }
-
-    // Flatten pike/muskie duckbill snout dorsoventrally
-    if ((speciesId === 'muskie' || speciesId === 'pickerel') && s < 0.2) {
-      const snoutFlat = 1 - smoothstep(0.06, 0.2, s);
-      rx *= 1 + snoutFlat * 0.16;
-      if (cosT > 0) ry *= 1 - snoutFlat * 0.2;
-    }
-  }
-
-  // Sculpt subtle gill/operculum flare & recessed posterior crease directly into the loft
-  const gillS = GILL_CENTER_S[speciesId];
-  const flankMask = Math.pow(Math.abs(sinT), 1.35) * smoothstep(0.25, 0.72, absTheta);
-  const gillArch = gillS + Math.pow((absTheta - Math.PI * 0.58) / 1.05, 2) * 0.032;
-  const distGill = s - gillArch;
-  const cheekFlare = Math.exp(-Math.pow((distGill + 0.018) / 0.025, 2)) * 0.085;
-  const gillGroove = Math.exp(-Math.pow((distGill - 0.012) / 0.012, 2)) * -0.075;
-  rx *= 1 + (cheekFlare + gillGroove) * flankMask;
-
-  // Subtle recessed orbital eye sockets so 3D glass eyes nestle cleanly into the skull
-  const eye = EYE_PLACEMENT[speciesId];
-  const dsEye = (s - eye.s) / 0.042;
-  const dyEye = (ry / Math.max(0.01, height * 0.5) - eye.yFrac) / 0.22;
-  const dEyeSq = dsEye * dsEye + dyEye * dyEye;
-  if (dEyeSq < 2.5 && Math.abs(sinT) > 0.35) {
-    const socketDepth = Math.exp(-dEyeSq * 1.45) * 0.11 * Math.abs(sinT);
-    rx *= 1 - socketDepth;
-  }
-
-  const y = ry + prof.centerY * (height * 0.5);
-  return new THREE.Vector3(rx, y, z);
-}
-
-/**
- * Guarantees every vertex normal is finite and unit-length (zero NaNs).
- */
-function sanitizeNormals(geo: THREE.BufferGeometry): void {
-  const norm = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  if (!norm) return;
-  for (let i = 0; i < norm.count; i++) {
-    const nx = norm.getX(i);
-    const ny = norm.getY(i);
-    const nz = norm.getZ(i);
-    const lenSq = nx * nx + ny * ny + nz * nz;
-    if (!Number.isFinite(lenSq) || lenSq < 1e-10) {
-      norm.setXYZ(i, 0, 1, 0);
-    } else if (Math.abs(lenSq - 1) > 1e-4) {
-      const inv = 1 / Math.sqrt(lenSq);
-      norm.setXYZ(i, nx * inv, ny * inv, nz * inv);
-    }
-  }
-  norm.needsUpdate = true;
-}
-
-/**
- * Smooths vertex normals across the duplicated dorsal UV seam (j = 0 and j = segs)
- * so there is zero visible lighting crease down the fish's back centerline.
- */
-function smoothSeamNormals(geo: THREE.BufferGeometry, rings: number, segs: number): void {
-  const norm = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  if (!norm) return;
-  const stride = segs + 1;
-  for (let i = 0; i <= rings; i++) {
-    const a = i * stride;
-    const b = i * stride + segs;
-    let nx = norm.getX(a) + norm.getX(b);
-    let ny = norm.getY(a) + norm.getY(b);
-    let nz = norm.getZ(a) + norm.getZ(b);
-    const len = Math.hypot(nx, ny, nz);
-    if (Number.isFinite(len) && len > 1e-6) {
-      nx /= len;
-      ny /= len;
-      nz /= len;
-      norm.setXYZ(a, nx, ny, nz);
-      norm.setXYZ(b, nx, ny, nz);
-    }
-  }
-  norm.needsUpdate = true;
-}
-
 /**
  * Evaluates lateral spine S-curve offset at longitudinal position bz.
  * Head/shoulders (s <= 0.20) stay rigid so eyes, jaws, gill plates, and
@@ -521,566 +218,75 @@ function evalSpineFlex(bz: number, bodyLen: number, phase: number, amp: number):
 }
 
 /**
- * Builds the 36 × 22 anatomical lofted fish body BufferGeometry with sealed nose/tail
- * caps and seam-free side UV wrapping (u=0 head, u=1 tail, v=1 dorsal, v=0 belly).
+ * Raised bony scutes along a sturgeon's back and lower flanks. The mid-flank row is
+ * carried by the skin texture and its normal map.
  */
-function buildLoftedBodyGeometry(
-  speciesId: SpeciesId,
-  len: number,
-  height: number,
-  width: number
-): THREE.BufferGeometry {
-  const stride = BODY_SEGS + 1;
-  const ringVertCount = (BODY_RINGS + 1) * stride;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let i = 0; i <= BODY_RINGS; i++) {
-    // Non-linear clustering slightly denser around snout/head and peduncle for crisp close-up contours
-    const lin = i / BODY_RINGS;
-    const s = 0.004 + (lin - 0.03 * Math.sin(lin * Math.PI * 2)) * 0.992;
-    const u = THREE.MathUtils.clamp(0.01 + s * 0.98, 0.01, 0.99);
-
-    for (let j = 0; j <= BODY_SEGS; j++) {
-      const theta = (j / BODY_SEGS) * Math.PI * 2;
-      const p = sampleBodySurfacePoint(speciesId, len, height, width, s, theta);
-      positions.push(p.x, p.y, p.z);
-
-      // Symmetrical dorsal-to-belly UV mapping prevents twisted seam artifacts
-      const absTheta = theta <= Math.PI ? theta : Math.PI * 2 - theta;
-      const v = THREE.MathUtils.clamp(0.015 + (1 - absTheta / Math.PI) * 0.97, 0.015, 0.985);
-      uvs.push(u, v);
-    }
-  }
-
-  // Outward-facing CCW triangle winding (a, d, b) and (d, c, b)
-  for (let i = 0; i < BODY_RINGS; i++) {
-    for (let j = 0; j < BODY_SEGS; j++) {
-      const a = i * stride + j;
-      const b = (i + 1) * stride + j;
-      const c = (i + 1) * stride + (j + 1);
-      const d = i * stride + (j + 1);
-      indices.push(a, d, b);
-      indices.push(d, c, b);
-    }
-  }
-
-  // Watertight nose cap (s = 0, facing +Z)
-  const noseProf = sampleSpeciesProfile(speciesId, 0.002);
-  const noseCenterIdx = ringVertCount;
-  positions.push(0, noseProf.centerY * height * 0.5, len * 0.5);
-  uvs.push(0.01, 0.5);
-  for (let j = 0; j < BODY_SEGS; j++) {
-    const a = j;
-    const d = j + 1;
-    indices.push(noseCenterIdx, d, a);
-  }
-
-  // Watertight caudal peduncle cap (s = 1, facing -Z)
-  const tailProf = sampleSpeciesProfile(speciesId, 0.998);
-  const tailCenterIdx = ringVertCount + 1;
-  positions.push(0, tailProf.centerY * height * 0.5, -len * 0.5);
-  uvs.push(0.99, 0.5);
-  const lastRow = BODY_RINGS * stride;
-  for (let j = 0; j < BODY_SEGS; j++) {
-    const b = lastRow + j;
-    const c = lastRow + j + 1;
-    indices.push(tailCenterIdx, b, c);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  smoothSeamNormals(geo, BODY_RINGS, BODY_SEGS);
-  sanitizeNormals(geo);
-  return geo;
-}
-
-/**
- * Builds a single curved, veined, alpha-cutout dorsal or anal fin BufferGeometry
- * anchored directly along the fish's lofted centerline contour.
- * Local origin sits at the fin's longitudinal center (pivotZ) on Y = 0 so the
- * fin rides flush during spine undulation.
- */
-function buildMedianFinGeo(params: {
-  speciesId: SpeciesId;
-  len: number;
-  height: number;
-  width: number;
-  sStart: number;
-  sEnd: number;
-  pivotZ: number;
-  side: 'dorsal' | 'anal';
-  heightFn: (u: number) => number;
-  rakeFn: (u: number) => number;
-  camberAmp: number;
-  spanSegs?: number;
-  raySegs?: number;
-}): THREE.BufferGeometry {
-  const {
-    speciesId,
-    len,
-    height,
-    width,
-    sStart,
-    sEnd,
-    pivotZ,
-    side,
-    heightFn,
-    rakeFn,
-    camberAmp,
-    spanSegs = 14,
-    raySegs = 5,
-  } = params;
-
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const sign = side === 'dorsal' ? 1 : -1;
-  const cols = spanSegs + 1;
-
-  for (let r = 0; r <= raySegs; r++) {
-    const t = r / raySegs; // 0 = base inside body, 1 = outer ray tips
-    const vTex = 0.08 + t * 0.72; // Stay strictly within fish_fin.png veined ray region
-    const fanWidth = 0.28 + Math.sin(t * Math.PI * 0.65) * 0.28; // Widens inside opaque fan
-
-    for (let c = 0; c <= spanSegs; c++) {
-      const f = c / spanSegs; // 0 = leading edge, 1 = trailing edge
-      const s = THREE.MathUtils.lerp(sStart, sEnd, f);
-      const prof = sampleSpeciesProfile(speciesId, s);
-      const baseLocalY =
-        (prof.centerY + (side === 'dorsal' ? prof.topY - 0.09 : prof.botY + 0.09)) *
-        (height * 0.5);
-      const baseLocalZ = (0.5 - s) * len - pivotZ;
-
-      const reach = heightFn(f) * height * t;
-      const rake = rakeFn(f) * len * t;
-      const ripple = Math.sin(f * Math.PI * 3.5) * camberAmp * width * t * t;
-
-      positions.push(ripple, baseLocalY + sign * reach, baseLocalZ - rake);
-      const uTex = 0.5 + (f - 0.5) * fanWidth;
-      uvs.push(uTex, vTex);
-    }
-  }
-
-  for (let r = 0; r < raySegs; r++) {
-    for (let c = 0; c < spanSegs; c++) {
-      const a = r * cols + c;
-      const b = a + 1;
-      const d = (r + 1) * cols + c;
-      const e = d + 1;
-      indices.push(a, d, b);
-      indices.push(b, d, e);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  sanitizeNormals(geo);
-  return geo;
-}
-
-/**
- * Builds a gracefully cambered paired paddle/wing fin (pectoral or pelvic)
- * extending outward along +X (mirror via scale.x = -1 or rotation for left side)
- * with fin rays fanning cleanly from base (v = 0.08) to rounded outer edge (v = 0.80).
- */
-function buildPairedFinGeo(
-  finLen: number,
-  finSpan: number,
-  sweepBack: number,
-  cupCurve: number
-): THREE.BufferGeometry {
-  const spanSegs = 8;
-  const raySegs = 5;
-  const cols = spanSegs + 1;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let r = 0; r <= raySegs; r++) {
-    const t = r / raySegs;
-    const vTex = 0.08 + t * 0.72;
-    const uvWidth = 0.3 + Math.sin(t * Math.PI * 0.7) * 0.28;
-
-    for (let c = 0; c <= spanSegs; c++) {
-      const f = c / spanSegs; // 0 = leading reinforced edge, 1 = trailing edge
-      // Rounded teardrop paddle blade contour
-      const lobe = Math.sin(f * Math.PI * 0.88 + 0.14);
-      const radialLen = finLen * (0.42 + 0.58 * lobe) * t;
-      const zSpread = (0.35 - f) * finSpan * (0.28 + 0.72 * Math.pow(t, 0.72));
-      const zSweep = -sweepBack * t * (0.35 + f * 0.85);
-      const cupY = -Math.sin(f * Math.PI) * cupCurve * finSpan * t;
-
-      positions.push(radialLen, cupY, zSpread + zSweep);
-      uvs.push(0.5 + (f - 0.5) * uvWidth, vTex);
-    }
-  }
-
-  for (let r = 0; r < raySegs; r++) {
-    for (let c = 0; c < spanSegs; c++) {
-      const a = r * cols + c;
-      const b = a + 1;
-      const d = (r + 1) * cols + c;
-      const e = d + 1;
-      indices.push(a, d, b);
-      indices.push(b, d, e);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  sanitizeNormals(geo);
-  return geo;
-}
-
-/**
- * Builds a custom sculpted forked caudal tail fin (or shark-like heterocercal
- * tail for Shortnose Sturgeon) with radiating veined fin rays mapped along each lobe.
- */
-function buildCaudalFinGeo(
-  speciesId: SpeciesId,
-  len: number,
-  height: number,
-  tailFork: number
-): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  const isSturgeon = speciesId === 'sturgeon';
-  const isEsox = speciesId === 'muskie' || speciesId === 'pickerel';
-  const isStriper = speciesId === 'striped-bass';
-
-  const tLen = len * (isSturgeon ? 0.31 : isEsox ? 0.27 : isStriper ? 0.28 : 0.24);
-  const tH = height * (isSturgeon ? 0.94 : isEsox ? 0.86 : isStriper ? 0.82 : 0.72);
-  const spanSegs = 16;
-  const raySegs = 6;
-  const cols = spanSegs + 1;
-
-  for (let r = 0; r <= raySegs; r++) {
-    const t = r / raySegs; // 0 = caudal peduncle attachment, 1 = outer trailing edge
-    const vTex = 0.08 + t * 0.72;
-    const uvWidth = 0.28 + Math.sin(t * Math.PI * 0.65) * 0.34;
-
-    for (let c = 0; c <= spanSegs; c++) {
-      const f = c / spanSegs; // 0 = bottom lobe tip, 0.5 = fork notch, 1 = top lobe tip
-      const signed = f * 2 - 1; // [-1 .. +1]
-      const absS = Math.abs(signed);
-
-      let outerY: number;
-      let outerZ: number;
-
-      if (isSturgeon) {
-        // Classic heterocercal shark-like tail: tall swept upper lobe, compact lower lobe
-        if (signed >= 0) {
-          outerY = Math.pow(signed, 0.82) * tH * 1.18 + 0.08 * height;
-          outerZ = -tLen * (0.34 + Math.pow(signed, 0.92) * 0.86);
-        } else {
-          const low = -signed;
-          outerY = -Math.pow(low, 0.84) * tH * 0.56;
-          outerZ = -tLen * (0.34 + Math.pow(low, 1.0) * 0.3);
-        }
-      } else {
-        const lobeRound = isEsox || isStriper ? 0.78 : 0.72;
-        const forkDepth = Math.min(0.62, tailFork * (isEsox ? 1.95 : 1.75));
-        const lobeShape = Math.pow(absS, lobeRound);
-        outerY = Math.sign(signed) * lobeShape * tH;
-        // Concave crescent fork indent at center
-        const notchFactor = 1 - Math.pow(1 - absS, 1.4) * forkDepth;
-        outerZ = -tLen * (0.58 + 0.48 * notchFactor);
-        // Slightly fuller upper lobe rounding on smallmouth & perch
-        if (!isEsox && !isStriper) {
-          outerZ -= Math.sin(absS * Math.PI) * tLen * 0.08;
-        }
-      }
-
-      const baseHalfY = height * (isSturgeon ? 0.14 : 0.16);
-      const y = THREE.MathUtils.lerp(signed * baseHalfY, outerY, t);
-      const z = outerZ * t;
-      // Subtle living camber flutter across the tail fan
-      const x = Math.sin(f * Math.PI * 2.5) * len * 0.012 * t * t;
-
-      positions.push(x, y, z);
-      uvs.push(0.5 + (f - 0.5) * uvWidth, vTex);
-    }
-  }
-
-  for (let r = 0; r < raySegs; r++) {
-    for (let c = 0; c < spanSegs; c++) {
-      const a = r * cols + c;
-      const b = a + 1;
-      const d = (r + 1) * cols + c;
-      const e = d + 1;
-      indices.push(a, d, b);
-      indices.push(b, d, e);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  sanitizeNormals(geo);
-  return geo;
-}
-
-/**
- * Builds all 5 raised rows of sculpted 3D diamond bony scute plates for Shortnose Sturgeon
- * merged into one single BufferGeometry (1 dorsal crest row, 2 upper lateral flank rows,
- * 2 lower ventrolateral edge rows) with per-vertex bone shading colors.
- */
-function buildSturgeonScutesGeometry(
-  len: number,
-  height: number,
-  width: number
-): { geometry: THREE.BufferGeometry; basePositions: Float32Array } {
+function buildSturgeonScutesGeometry(d: FishDims): {
+  geometry: THREE.BufferGeometry;
+  basePositions: Float32Array;
+} {
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-
-  const peakColor = new THREE.Color('#ddd2b0'); // Sun-bleached ivory ridge keel
-  const midColor = new THREE.Color('#b4a682');  // Aged bony plate face
-  const baseColor = new THREE.Color('#5a513e'); // Recessed armored skirt blending into skin
-
-  const rows: Array<{
-    theta: number;
-    sStart: number;
-    sEnd: number;
-    count: number;
-    sizeScale: number;
-    heightScale: number;
-  }> = [
-    // Dorsal crest armor row (largest bold hooked plates)
-    { theta: 0, sStart: 0.24, sEnd: 0.78, count: 11, sizeScale: 1.18, heightScale: 1.25 },
-    // Left & right upper lateral flank keel rows
-    { theta: 1.18, sStart: 0.26, sEnd: 0.84, count: 14, sizeScale: 0.92, heightScale: 0.95 },
-    { theta: Math.PI * 2 - 1.18, sStart: 0.26, sEnd: 0.84, count: 14, sizeScale: 0.92, heightScale: 0.95 },
-    // Left & right lower ventrolateral edge rows
-    { theta: 2.18, sStart: 0.3, sEnd: 0.76, count: 10, sizeScale: 0.72, heightScale: 0.76 },
-    { theta: Math.PI * 2 - 2.18, sStart: 0.3, sEnd: 0.76, count: 10, sizeScale: 0.72, heightScale: 0.76 },
+  const ridge = new THREE.Color('#a3967a');
+  const plate = new THREE.Color('#766b56');
+  const skirt = new THREE.Color('#4a4335');
+  const rows = [
+    { theta: 0, s0: 0.265, s1: 0.775, count: 11, size: 1 },
+    { theta: 2.3, s0: 0.32, s1: 0.6, count: 9, size: 0.6 },
+    { theta: Math.PI * 2 - 2.3, s0: 0.32, s1: 0.6, count: 9, size: 0.6 },
   ];
-
-  const tangentZ = new THREE.Vector3();
-  const tangentTheta = new THREE.Vector3();
-  const normal = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const c = new THREE.Color();
   const right = new THREE.Vector3();
-  const forward = new THREE.Vector3();
-  const tmp = new THREE.Vector3();
-
+  const RAD = 12;
   for (const row of rows) {
     for (let k = 0; k < row.count; k++) {
-      const f = row.count > 1 ? k / (row.count - 1) : 0.5;
-      const s = THREE.MathUtils.lerp(row.sStart, row.sEnd, f);
-      const scaleFade = 0.68 + 0.38 * Math.sin(f * Math.PI);
-
-      const p = sampleBodySurfacePoint('sturgeon', len, height, width, s, row.theta);
-      const pBack = sampleBodySurfacePoint('sturgeon', len, height, width, Math.min(0.99, s + 0.012), row.theta);
-      const pSide = sampleBodySurfacePoint('sturgeon', len, height, width, s, row.theta + 0.08);
-
-      tangentZ.subVectors(p, pBack).normalize(); // Forward (+Z)
-      tangentTheta.subVectors(pSide, p).normalize();
-      normal.crossVectors(tangentZ, tangentTheta).normalize();
-      if (!Number.isFinite(normal.lengthSq()) || normal.lengthSq() < 0.01) {
-        normal.set(Math.sin(row.theta), Math.cos(row.theta), 0).normalize();
-      }
-      right.crossVectors(normal, tangentZ).normalize();
-      forward.copy(tangentZ);
-
-      const plateLen = len * 0.036 * row.sizeScale * scaleFade;
-      const plateWid = width * 0.16 * row.sizeScale * scaleFade;
-      const plateH = height * 0.105 * row.heightScale * scaleFade;
-
-      // Embed base slightly inside skin surface so zero floating gaps appear at close range
-      const embed = -plateH * 0.28;
-      const vBase = positions.length / 3;
-
-      const addVert = (
-        fw: number,
-        rt: number,
-        up: number,
-        col: THREE.Color
-      ): void => {
-        tmp
-          .copy(p)
-          .addScaledVector(forward, fw)
-          .addScaledVector(right, rt)
-          .addScaledVector(normal, up + embed);
-        positions.push(tmp.x, tmp.y, tmp.z);
+      const f = k / (row.count - 1);
+      const s = THREE.MathUtils.lerp(row.s0, row.s1, f);
+      const fade = row.size * (0.62 + 0.38 * Math.sin((0.2 + f * 0.75) * Math.PI));
+      surfacePoint('sturgeon', d, s, row.theta, p);
+      const n = surfaceNormal('sturgeon', d, s, row.theta);
+      const out = new THREE.Vector3(p.x, p.y, 0);
+      if (n.dot(out) < 0) n.negate();
+      const fwd = surfacePoint('sturgeon', d, s - 0.01, row.theta).sub(p).normalize();
+      right.crossVectors(n, fwd).normalize();
+      const L = d.len * 0.0235 * fade;
+      const Wd = d.width * 0.15 * fade;
+      const Ht = d.height * 0.085 * fade;
+      const base = positions.length / 3;
+      // Rounded plate: rim, mid ring, then a keel swept toward the tail
+      const add = (z: number, x: number, h: number, col: THREE.Color): void => {
+        v.copy(p).addScaledVector(fwd, z).addScaledVector(right, x).addScaledVector(n, h);
+        positions.push(v.x, v.y, v.z);
         colors.push(col.r, col.g, col.b);
       };
-
-      // 6-vertex sculpted diamond armor plate with backward-swept dorsal hook keel
-      addVert(plateLen * 0.85, 0, plateH * 0.04, baseColor);               // 0: front diamond tip
-      addVert(plateLen * 0.08, plateWid * 0.72, plateH * 0.16, midColor);  // 1: right wing
-      addVert(-plateLen * 0.92, 0, plateH * 0.04, baseColor);              // 2: rear diamond tip
-      addVert(plateLen * 0.08, -plateWid * 0.72, plateH * 0.16, midColor); // 3: left wing
-      addVert(-plateLen * 0.24, 0, plateH * 1.15, peakColor);              // 4: raised hooked crest apex
-      addVert(plateLen * 0.36, 0, plateH * 0.62, peakColor);               // 5: forward keel spine
-
-      // Crisp outward-facing facets around the sculpted diamond plate
-      indices.push(vBase + 0, vBase + 1, vBase + 5);
-      indices.push(vBase + 5, vBase + 1, vBase + 4);
-      indices.push(vBase + 4, vBase + 1, vBase + 2);
-      indices.push(vBase + 0, vBase + 5, vBase + 3);
-      indices.push(vBase + 5, vBase + 4, vBase + 3);
-      indices.push(vBase + 4, vBase + 2, vBase + 3);
+      for (let j = 0; j < RAD; j++) {
+        const a = (j / RAD) * Math.PI * 2;
+        add(Math.cos(a) * L, Math.sin(a) * Wd, -Ht * 0.55, skirt);
+      }
+      for (let j = 0; j < RAD; j++) {
+        const a = (j / RAD) * Math.PI * 2;
+        const keel = Math.pow(Math.abs(Math.cos(a)), 4);
+        c.copy(plate).lerp(ridge, keel * 0.7);
+        add(Math.cos(a) * L * 0.62 - L * 0.1, Math.sin(a) * Wd * 0.55, Ht * (0.22 + 0.4 * keel), c);
+      }
+      add(-L * 0.34, 0, Ht * 1.0, ridge);
+      for (let j = 0; j < RAD; j++) {
+        const q = (j + 1) % RAD;
+        indices.push(base + j, base + q, base + RAD + j, base + q, base + RAD + q, base + RAD + j);
+        indices.push(base + RAD + j, base + RAD + q, base + RAD * 2);
+      }
     }
   }
-
   const geometry = new THREE.BufferGeometry();
-  const posAttr = new THREE.Float32BufferAttribute(positions, 3);
-  geometry.setAttribute('position', posAttr);
+  const attr = new THREE.Float32BufferAttribute(positions, 3);
+  geometry.setAttribute('position', attr);
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  sanitizeNormals(geometry);
-
-  const basePositions = new Float32Array((posAttr.array as Float32Array).length);
-  basePositions.set(posAttr.array as Float32Array);
-  return { geometry, basePositions };
-}
-
-/**
- * Builds a subtle curved 3D operculum (gill plate) rim hugging each flank
- * plus a darker posterior gill-slit accent for close-up anatomical realism.
- */
-function buildOperculumGroup(
-  speciesId: SpeciesId,
-  len: number,
-  height: number,
-  width: number,
-  skinMat: THREE.Material,
-  slitMat: THREE.Material
-): THREE.Group {
-  const group = new THREE.Group();
-  const gillS = GILL_CENTER_S[speciesId];
-  const segs = 10;
-
-  for (const side of [-1, 1]) {
-    const rimPoints: THREE.Vector3[] = [];
-    const slitPoints: THREE.Vector3[] = [];
-
-    for (let i = 0; i <= segs; i++) {
-      const f = i / segs;
-      const absTheta = THREE.MathUtils.lerp(0.68, 2.55, f);
-      const theta = side === 1 ? absTheta : Math.PI * 2 - absTheta;
-      const archS = gillS + Math.pow((absTheta - Math.PI * 0.56) / 1.05, 2) * 0.036;
-
-      const pRim = sampleBodySurfacePoint(speciesId, len, height, width, archS - 0.008, theta);
-      pRim.x += side * width * 0.015;
-      rimPoints.push(pRim);
-
-      const pSlit = sampleBodySurfacePoint(speciesId, len, height, width, archS + 0.006, theta);
-      pSlit.x -= side * width * 0.004;
-      slitPoints.push(pSlit);
-    }
-
-    const rimCurve = new THREE.CatmullRomCurve3(rimPoints);
-    const rimGeo = new THREE.TubeGeometry(rimCurve, 12, Math.max(0.003, width * 0.03), 5, false);
-    const rimMesh = new THREE.Mesh(rimGeo, skinMat);
-    group.add(rimMesh);
-
-    const slitCurve = new THREE.CatmullRomCurve3(slitPoints);
-    const slitGeo = new THREE.TubeGeometry(slitCurve, 12, Math.max(0.0022, width * 0.018), 4, false);
-    const slitMesh = new THREE.Mesh(slitGeo, slitMat);
-    group.add(slitMesh);
-  }
-
-  return group;
-}
-
-/**
- * Builds an articulated lower jaw + dark recessed oral cavity so fish open
- * and flare their mouth realistically during follow, strike, and fight states.
- */
-function buildArticulatedJaw(
-  speciesId: SpeciesId,
-  len: number,
-  height: number,
-  width: number,
-  jawMat: THREE.Material,
-  mouthDarkMat: THREE.Material
-): { jawPivot: THREE.Group; jawBaseRotX: number; jawMaxAngle: number } {
-  const isEsox = speciesId === 'muskie' || speciesId === 'pickerel';
-  const isSturgeon = speciesId === 'sturgeon';
-
-  const hingeS = isEsox ? 0.175 : isSturgeon ? 0.155 : 0.132;
-  const hingeProf = sampleSpeciesProfile(speciesId, hingeS);
-  const hingeZ = (0.5 - hingeS) * len;
-  const hingeY = (hingeProf.centerY + hingeProf.botY * 0.56) * (height * 0.5);
-
-  const jawPivot = new THREE.Group();
-  jawPivot.position.set(0, hingeY, hingeZ);
-
-  const jawLen = len * (isEsox ? 0.165 : isSturgeon ? 0.068 : 0.118);
-  const jawW = width * (isEsox ? 0.42 : isSturgeon ? 0.36 : 0.42);
-  const jawThick = height * (isEsox ? 0.095 : isSturgeon ? 0.08 : 0.12);
-
-  // Curved lower mandible shell tapering cleanly forward to chin tip
-  const jawGeo = new THREE.SphereGeometry(0.5, 12, 8, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55);
-  const pos = jawGeo.getAttribute('position') as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const f = THREE.MathUtils.clamp(z + 0.5, 0, 1); // 0 = hinge, 1 = snout tip
-    const taperW = isEsox ? 0.55 + (1 - f) * 0.45 : 0.48 + (1 - f) * 0.52;
-    pos.setXYZ(i, x * jawW * 1.9 * taperW, y * jawThick * 1.6, f * jawLen);
-  }
-  jawGeo.computeVertexNormals();
-  sanitizeNormals(jawGeo);
-
-  const jawMesh = new THREE.Mesh(jawGeo, jawMat);
-  jawMesh.position.set(0, 0, -jawLen * 0.08);
-  jawPivot.add(jawMesh);
-
-  // Recessed dark interior mouth cavity backing
-  const cavityGeo = new THREE.SphereGeometry(0.45, 10, 8);
-  cavityGeo.scale(jawW * 1.45, jawThick * 1.15, jawLen * 0.72);
-  const cavity = new THREE.Mesh(cavityGeo, mouthDarkMat);
-  cavity.position.set(0, jawThick * 0.25, jawLen * 0.38);
-  jawPivot.add(cavity);
-
-  // Subtle pearly needle teeth along Esox lower jaw rim for terrifying close-ups
-  if (isEsox) {
-    const toothMat = new THREE.MeshStandardMaterial({
-      color: '#ece7d5',
-      roughness: 0.22,
-      metalness: 0.05,
-    });
-    const toothGeo = new THREE.ConeGeometry(Math.max(0.0018, width * 0.013), height * 0.055, 5);
-    for (const side of [-1, 1]) {
-      for (let t = 0; t < 4; t++) {
-        const f = 0.28 + t * 0.19;
-        const tooth = new THREE.Mesh(toothGeo, toothMat);
-        tooth.position.set(
-          side * jawW * (0.48 - f * 0.18),
-          jawThick * 0.18,
-          f * jawLen * 0.88
-        );
-        tooth.rotation.z = side * -0.14;
-        tooth.rotation.x = -0.1;
-        jawPivot.add(tooth);
-      }
-    }
-  }
-
-  const jawBaseRotX = isSturgeon ? 0.06 : 0.02;
-  const jawMaxAngle = isEsox ? 0.68 : isSturgeon ? 0.28 : 0.56;
-  jawPivot.rotation.x = jawBaseRotX;
-
-  return { jawPivot, jawBaseRotX, jawMaxAngle };
+  return { geometry, basePositions: new Float32Array(attr.array as Float32Array) };
 }
 
 /**
@@ -1126,6 +332,9 @@ export class FishSystem {
     const len = bodyLen;
     const height = len * heightRatio * girthScale;
     const width = len * widthRatio * girthScale;
+    const dims: FishDims = { len, height, width };
+    const isSturgeon = speciesId === 'sturgeon';
+    const isEsox = speciesId === 'muskie' || speciesId === 'pickerel';
 
     const root = new THREE.Group();
     const { map, normalMap } = getFishPBR(speciesId);
@@ -1140,389 +349,226 @@ export class FishSystem {
       envMapIntensity: tuning.envMapIntensity,
     });
 
-    // 1. Anatomical 36 × 22 lofted 3D fish body oriented along Z (+Z = nose, -Z = tail peduncle)
-    const bodyGeo = buildLoftedBodyGeometry(speciesId, len, height, width);
+    // 1. Body skin, open under the lip where the jaw fits
+    const bodyGeo = buildBody(speciesId, dims);
     const pos = bodyGeo.getAttribute('position') as THREE.BufferAttribute;
-    const basePositions = new Float32Array((pos.array as Float32Array).length);
-    basePositions.set(pos.array as Float32Array);
-
+    const basePositions = new Float32Array(pos.array as Float32Array);
     const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
     bodyMesh.castShadow = false;
     root.add(bodyMesh);
 
-    // 2. Sculpted operculum (gill cover) rim & dark recessed gill slit on each flank
-    const gillSlitMat = new THREE.MeshStandardMaterial({
-      color: '#191814',
-      roughness: 0.88,
-      metalness: 0.05,
-    });
-    const operculum = buildOperculumGroup(speciesId, len, height, width, bodyMat, gillSlitMat);
-    root.add(operculum);
-
-    // 3. Articulated strike lower jaw + dark recessed oral cavity
-    const jawTint = new THREE.Color(spec.palette.belly).lerp(new THREE.Color(spec.palette.flank), 0.35);
-    const jawMat = new THREE.MeshPhysicalMaterial({
-      color: jawTint,
-      normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: tuning.roughness + 0.05,
-      metalness: tuning.metalness * 0.65,
-      clearcoat: 0.88,
-      clearcoatRoughness: 0.16,
-    });
-    const mouthDarkMat = new THREE.MeshStandardMaterial({
-      color: '#211314',
-      roughness: 0.94,
-      metalness: 0.02,
-    });
-    const { jawPivot, jawBaseRotX, jawMaxAngle } = buildArticulatedJaw(
-      speciesId,
-      len,
-      height,
-      width,
-      jawMat,
-      mouthDarkMat
-    );
-    root.add(jawPivot);
-
-    // 4. Glossy layered 3D glass cornea/iris eyes nestled in recessed orbital sockets
-    const eyePlacement = EYE_PLACEMENT[speciesId];
-    const eyeR = Math.max(0.012, height * eyePlacement.radiusFrac);
-    const eyeSurfaceY =
-      (sampleSpeciesProfile(speciesId, eyePlacement.s).centerY + eyePlacement.yFrac) * (height * 0.5);
-    const eyeZ = (0.5 - eyePlacement.s) * len;
-    const eyeSinT = Math.sqrt(Math.max(0.08, 1 - eyePlacement.yFrac * eyePlacement.yFrac));
-    const eyeTheta = Math.acos(THREE.MathUtils.clamp(eyePlacement.yFrac, -0.9, 0.9));
-    const eyeRefSurface = sampleBodySurfacePoint(speciesId, len, height, width, eyePlacement.s, eyeTheta);
-    const eyeXAbs = Math.max(width * 0.24, Math.abs(eyeRefSurface.x) - eyeR * (0.28 - eyeSinT * 0.08));
-
-    const socketMat = new THREE.MeshStandardMaterial({ color: '#1b1a14', roughness: 0.72 });
-    const irisMat = new THREE.MeshPhysicalMaterial({
-      color: spec.palette.eye,
-      roughness: 0.22,
-      metalness: 0.18,
-      clearcoat: 0.8,
-      clearcoatRoughness: 0.12,
-    });
-    const pupilMat = new THREE.MeshStandardMaterial({
-      color: spec.palette.iris,
-      roughness: 0.08,
-      metalness: 0.1,
-    });
-    const corneaMat = new THREE.MeshPhysicalMaterial({
-      color: '#ffffff',
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
-      roughness: 0.04,
-      metalness: 0.0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      reflectivity: 1.0,
-    });
-
-    const eyeCupGeo = new THREE.TorusGeometry(eyeR * 0.96, eyeR * 0.16, 6, 16);
-    const eyeGlobeGeo = new THREE.SphereGeometry(eyeR, 14, 10);
-    const pupilGeo = new THREE.SphereGeometry(eyeR * 0.56, 10, 8);
-    const corneaGeo = new THREE.SphereGeometry(eyeR * 1.12, 14, 10);
-
-    for (const side of [-1, 1]) {
-      const eyeGroup = new THREE.Group();
-      eyeGroup.position.set(side * eyeXAbs, eyeSurfaceY, eyeZ);
-      eyeGroup.rotation.y = side * eyePlacement.forwardTilt;
-
-      const cup = new THREE.Mesh(eyeCupGeo, socketMat);
-      cup.rotation.y = Math.PI / 2;
-      cup.position.x = -side * eyeR * 0.12;
-      eyeGroup.add(cup);
-
-      const iris = new THREE.Mesh(eyeGlobeGeo, irisMat);
-      eyeGroup.add(iris);
-
-      const pupil = new THREE.Mesh(pupilGeo, pupilMat);
-      pupil.scale.set(0.65, 1, 1);
-      pupil.position.set(side * eyeR * 0.62, 0, eyeR * 0.1);
-      eyeGroup.add(pupil);
-
-      const cornea = new THREE.Mesh(corneaGeo, corneaMat);
-      cornea.position.set(side * eyeR * 0.12, 0, 0);
-      eyeGroup.add(cornea);
-
-      root.add(eyeGroup);
-    }
-
-    // 5. Species-accurate alpha-cutout veined rayed fins (fish_fin.png)
-    const finTex = getFishFinCutout();
-    const finColor = new THREE.Color(spec.palette.fin).lerp(
-      new THREE.Color('#ffffff'),
-      tuning.finTintMixWhite
-    );
-    const finMat = new THREE.MeshPhysicalMaterial({
-      map: finTex,
-      color: finColor,
-      alphaTest: 0.32,
-      transparent: false,
+    // 2. Hinged jaw and mouth lining (sturgeon mouths sit hidden under the snout)
+    const mouthMat = new THREE.MeshStandardMaterial({
+      color: isEsox ? '#a88c7d' : '#96695c',
+      vertexColors: true,
+      roughness: 0.5,
       side: THREE.DoubleSide,
-      depthWrite: true,
-      roughness: 0.34,
-      metalness: 0.08,
-      clearcoat: 0.68,
-      clearcoatRoughness: 0.2,
     });
+    const jawParts = buildJaw(speciesId, dims, bodyMat, mouthMat);
+    if (jawParts) root.add(jawParts.jaw, jawParts.skull);
+
+    // 3. Eyes
+    const lidMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(spec.palette.dorsal).multiplyScalar(0.55),
+      roughness: 0.45,
+    });
+    root.add(buildEyes(speciesId, dims, spec.palette.eye, spec.palette.iris, lidMat));
+
+    // 4. Fins
+    const makeFinMat = (kind: FinTexture): THREE.MeshPhysicalMaterial =>
+      new THREE.MeshPhysicalMaterial({
+        map: getFinTexture(kind),
+        vertexColors: true,
+        alphaTest: 0.4,
+        side: THREE.DoubleSide,
+        roughness: 0.42,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.25,
+      });
+    const softMat = makeFinMat(isEsox ? 'fin_spotted' : 'fin_soft');
+    const spinyMat = makeFinMat('fin_spiny');
+
+    const flank = new THREE.Color(spec.palette.flank);
+    const dorsal = new THREE.Color(spec.palette.dorsal);
+    const finBase = new THREE.Color(spec.palette.fin);
+    const finRoot = finBase.clone().lerp(dorsal, 0.45);
+    const finTip = finBase.clone().lerp(flank, 0.3).multiplyScalar(1.15);
+    // Yellow perch wear their orange on the lower fins only; the backs stay olive
+    const olive = speciesId === 'perch';
+    const topRoot = olive ? dorsal.clone().lerp(flank, 0.2) : finRoot;
+    const topTip = olive ? dorsal.clone().lerp(flank, 0.6) : finTip;
+    const lowRoot = olive ? finBase.clone().lerp(flank, 0.35) : finRoot;
+    const lowTip = olive ? finBase.clone() : finTip;
 
     const spineFins: SpineFinRef[] = [];
-    const addMedianFin = (cfg: Omit<Parameters<typeof buildMedianFinGeo>[0], 'speciesId' | 'len' | 'height' | 'width' | 'pivotZ'>): void => {
-      const midS = (cfg.sStart + cfg.sEnd) * 0.5;
-      const pivotZ = (0.5 - midS) * len;
-      const finGeo = buildMedianFinGeo({
-        ...cfg,
-        speciesId,
-        len,
-        height,
-        width,
-        pivotZ,
+    const addMedianFin = (cfg: MedianFinCfg): void => {
+      const pivotZ = (0.5 - (cfg.s0 + cfg.s1) * 0.5) * len;
+      const up = cfg.side === 'dorsal';
+      const geo = buildFin({
+        rays: cfg.rays,
+        root: (f) => {
+          const s = THREE.MathUtils.lerp(cfg.s0, cfg.s1, f);
+          const c = sampleSection(speciesId, s);
+          return [(up ? c.top - 0.07 : c.bot + 0.07) * height * 0.5, (0.5 - s) * len - pivotZ];
+        },
+        angle: (f) => {
+          const a = THREE.MathUtils.lerp(cfg.lean0, cfg.lean1, f);
+          return up ? a : Math.PI - a;
+        },
+        length: (f) => finOutline(f, cfg.peak, cfg.start, cfg.end) * cfg.h * height,
+        curl: up ? 0.25 : -0.25,
+        ripple: width * 0.05,
+        scallop: cfg.spiny ? 0.16 : 0,
+        rootColor: up ? topRoot : lowRoot,
+        tipColor: up ? topTip : lowTip,
+        tint: cfg.tint,
       });
-      const finMesh = new THREE.Mesh(finGeo, finMat);
       const pivot = new THREE.Group();
-      pivot.position.set(0, 0, pivotZ);
-      pivot.add(finMesh);
+      pivot.position.z = pivotZ;
+      pivot.add(new THREE.Mesh(geo, cfg.spiny ? spinyMat : softMat));
       root.add(pivot);
       spineFins.push({ group: pivot, baseZ: pivotZ });
     };
+    MEDIAN_FINS[speciesId].forEach(addMedianFin);
 
-    if (speciesId === 'smallmouth') {
-      // Continuous notched spiny + soft dorsal fin
-      addMedianFin({
-        sStart: 0.31,
-        sEnd: 0.76,
-        side: 'dorsal',
-        heightFn: (u) => {
-          if (u < 0.54) {
-            return 0.22 + Math.sin((u / 0.54) * Math.PI) * 0.32;
-          }
-          const t = (u - 0.54) / 0.46;
-          return 0.2 + Math.sin(t * Math.PI) * 0.44;
-        },
-        rakeFn: (u) => 0.03 + u * 0.08,
-        camberAmp: 0.08,
-        spanSegs: 16,
+    // Pectorals and pelvics are fans in the Y-Z plane, hinged outward from the flank
+    const pairedFin = (finLen: number, rootW: number, a0: number, a1: number, rays: number): THREE.BufferGeometry =>
+      buildFin({
+        rays,
+        root: (f) => [(0.5 - f) * rootW, (0.5 - f) * rootW * 0.5],
+        angle: (f) => THREE.MathUtils.lerp(a0, a1, f),
+        length: (f) => finLen * finOutline(f, 0.38, 0.72, 0.42),
+        curl: 0.12,
+        ripple: finLen * 0.05,
+        rootColor: lowRoot,
+        tipColor: lowTip,
       });
-      addMedianFin({
-        sStart: 0.62,
-        sEnd: 0.78,
-        side: 'anal',
-        heightFn: (u) => 0.14 + Math.sin(u * Math.PI) * 0.32,
-        rakeFn: (u) => 0.03 + u * 0.06,
-        camberAmp: 0.06,
-      });
-    } else if (speciesId === 'striped-bass') {
-      // TWO distinctly separated dorsal fins (sharp spiny front + swept soft rear)
-      addMedianFin({
-        sStart: 0.31,
-        sEnd: 0.48,
-        side: 'dorsal',
-        heightFn: (u) => 0.1 + Math.pow(Math.sin(u * Math.PI * 0.92 + 0.08), 0.75) * 0.52 * (1 - u * 0.35),
-        rakeFn: (u) => 0.04 + u * 0.09,
-        camberAmp: 0.07,
-      });
-      addMedianFin({
-        sStart: 0.54,
-        sEnd: 0.73,
-        side: 'dorsal',
-        heightFn: (u) => 0.08 + Math.sin(u * Math.PI) * 0.44 * (1 - u * 0.28),
-        rakeFn: (u) => 0.03 + u * 0.08,
-        camberAmp: 0.06,
-      });
-      addMedianFin({
-        sStart: 0.6,
-        sEnd: 0.75,
-        side: 'anal',
-        heightFn: (u) => 0.1 + Math.sin(u * Math.PI) * 0.32 * (1 - u * 0.25),
-        rakeFn: (u) => 0.03 + u * 0.06,
-        camberAmp: 0.05,
-      });
-    } else if (speciesId === 'perch') {
-      // TWO distinctly separated dorsal fins atop high-backed humped panfish silhouette
-      addMedianFin({
-        sStart: 0.27,
-        sEnd: 0.48,
-        side: 'dorsal',
-        heightFn: (u) => 0.16 + Math.sin(u * Math.PI) * 0.46,
-        rakeFn: (u) => 0.02 + u * 0.05,
-        camberAmp: 0.07,
-      });
-      addMedianFin({
-        sStart: 0.54,
-        sEnd: 0.71,
-        side: 'dorsal',
-        heightFn: (u) => 0.12 + Math.sin(u * Math.PI) * 0.38,
-        rakeFn: (u) => 0.02 + u * 0.05,
-        camberAmp: 0.06,
-      });
-      addMedianFin({
-        sStart: 0.6,
-        sEnd: 0.75,
-        side: 'anal',
-        heightFn: (u) => 0.12 + Math.sin(u * Math.PI) * 0.35,
-        rakeFn: (u) => 0.02 + u * 0.05,
-        camberAmp: 0.05,
-      });
-    } else if (speciesId === 'muskie' || speciesId === 'pickerel') {
-      // Rear-set Esox dorsal & anal fins clustered right near the caudal peduncle
-      addMedianFin({
-        sStart: 0.71,
-        sEnd: 0.87,
-        side: 'dorsal',
-        heightFn: (u) => 0.12 + Math.sin(u * Math.PI * 0.96) * 0.66,
-        rakeFn: (u) => 0.05 + u * 0.07,
-        camberAmp: 0.08,
-      });
-      addMedianFin({
-        sStart: 0.73,
-        sEnd: 0.88,
-        side: 'anal',
-        heightFn: (u) => 0.1 + Math.sin(u * Math.PI * 0.96) * 0.58,
-        rakeFn: (u) => 0.05 + u * 0.07,
-        camberAmp: 0.08,
-      });
-    } else {
-      // Shortnose Sturgeon: single rear-set falcate dorsal & compact anal fin
-      addMedianFin({
-        sStart: 0.7,
-        sEnd: 0.83,
-        side: 'dorsal',
-        heightFn: (u) => 0.1 + Math.pow(Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.88), 0.75) * 0.78 * (1 - u * 0.42),
-        rakeFn: (u) => 0.05 + u * 0.09,
-        camberAmp: 0.07,
-      });
-      addMedianFin({
-        sStart: 0.76,
-        sEnd: 0.86,
-        side: 'anal',
-        heightFn: (u) => 0.08 + Math.sin(u * Math.PI) * 0.48 * (1 - u * 0.3),
-        rakeFn: (u) => 0.04 + u * 0.06,
-        camberAmp: 0.05,
-      });
-    }
 
-    // 6. Paired fluttering pectoral fins (wide sweeping horizontal foils on sturgeon!)
-    const isSturgeon = speciesId === 'sturgeon';
-    const isEsox = speciesId === 'muskie' || speciesId === 'pickerel';
-    const pecS = isSturgeon ? 0.27 : isEsox ? 0.31 : 0.295;
-    const pecProf = sampleSpeciesProfile(speciesId, pecS);
-    const pecLen = isSturgeon ? len * 0.175 : len * 0.165;
-    const pecSpan = isSturgeon ? height * 0.78 : height * 0.46;
-    const pecGeo = buildPairedFinGeo(pecLen, pecSpan, isSturgeon ? len * 0.1 : len * 0.06, isSturgeon ? 0.16 : 0.22);
-
+    const pecS = isSturgeon ? 0.265 : FISH_ANATOMY[speciesId].gillS + 0.022;
+    const pecGeo = isSturgeon
+      ? pairedFin(len * 0.15, height * 0.26, 2.0, 2.75, 18)
+      : pairedFin(len * (isEsox ? 0.1 : 0.145), height * 0.17, 1.3, 2.25, 13);
     const pectorals: PectoralFinRef[] = [];
     for (const side of [-1, 1]) {
-      const pecGroup = new THREE.Group();
-      const mountY = (pecProf.centerY + pecProf.botY * (isSturgeon ? 0.74 : 0.44)) * (height * 0.5);
-      const mountX = side * pecProf.halfW * width * (isSturgeon ? 0.42 : 0.43);
-      const mountZ = (0.5 - pecS) * len;
-      pecGroup.position.set(mountX, mountY, mountZ);
-
-      const pecMesh = new THREE.Mesh(pecGeo, finMat);
-      if (side === -1) pecMesh.scale.x = -1;
-      pecGroup.add(pecMesh);
-
-      const baseRotX = isSturgeon ? 0.08 : 0.14;
-      const baseRotY = side * (isSturgeon ? 0.42 : 0.62);
-      const baseRotZ = side * (isSturgeon ? -0.1 : -0.46);
-      pecGroup.rotation.set(baseRotX, baseRotY, baseRotZ);
-      root.add(pecGroup);
-      pectorals.push({ group: pecGroup, side, baseRotX, baseRotY, baseRotZ });
+      const th = Math.PI * (isSturgeon ? 0.76 : isEsox ? 0.8 : 0.68);
+      const g = new THREE.Group();
+      surfacePoint(speciesId, dims, pecS, side > 0 ? th : Math.PI * 2 - th, g.position);
+      g.position.x *= 0.97;
+      g.add(new THREE.Mesh(pecGeo, softMat));
+      const baseRotX = 0;
+      const baseRotY = side * (isSturgeon ? -0.12 : -0.5);
+      const baseRotZ = side * (isSturgeon ? 1.2 : isEsox ? 0.75 : 0.25);
+      g.rotation.set(baseRotX, baseRotY, baseRotZ);
+      root.add(g);
+      pectorals.push({ group: g, side, baseRotX, baseRotY, baseRotZ });
     }
 
-    // 7. Paired pelvic fins (set mid-belly, shifted rearward on Esox & Sturgeon)
-    const pelvS = isEsox ? 0.54 : isSturgeon ? 0.56 : 0.36;
-    const pelvProf = sampleSpeciesProfile(speciesId, pelvS);
-    const pelvGeo = buildPairedFinGeo(len * 0.115, height * 0.36, len * 0.055, 0.15);
+    const pelvS = isEsox ? 0.56 : isSturgeon ? 0.62 : 0.37;
+    const pelvGeo = pairedFin(len * (isEsox || isSturgeon ? 0.085 : 0.12), height * 0.12, 1.9, 2.75, 7);
     const pelvics: PelvicFinRef[] = [];
     for (const side of [-1, 1]) {
-      const pelvGroup = new THREE.Group();
-      const mountY = (pelvProf.centerY + pelvProf.botY * 0.85) * (height * 0.5);
-      const mountX = side * pelvProf.halfW * width * 0.24;
-      const mountZ = (0.5 - pelvS) * len;
-      pelvGroup.position.set(mountX, mountY, mountZ);
-
-      const pelvMesh = new THREE.Mesh(pelvGeo, finMat);
-      if (side === -1) pelvMesh.scale.x = -1;
-      pelvGroup.add(pelvMesh);
-
-      const baseRotX = 0.24;
-      const baseRotZ = side * (isSturgeon ? -0.18 : -0.78);
-      pelvGroup.rotation.set(baseRotX, side * 0.48, baseRotZ);
-      root.add(pelvGroup);
-      pelvics.push({ group: pelvGroup, side, baseRotX, baseRotZ });
+      const th = Math.PI * 0.88;
+      const g = new THREE.Group();
+      surfacePoint(speciesId, dims, pelvS, side > 0 ? th : Math.PI * 2 - th, g.position);
+      g.position.y *= 0.96;
+      g.add(new THREE.Mesh(pelvGeo, softMat));
+      const baseRotX = 0;
+      const baseRotZ = side * (isSturgeon ? 0.95 : 0.45);
+      g.rotation.set(baseRotX, side * -0.12, baseRotZ);
+      root.add(g);
+      pelvics.push({ group: g, side, baseRotX, baseRotZ });
     }
 
-    // 8. Species-accurate caudal tail fin pivot (heterocercal shark-like tail on sturgeon!)
-    const tailProf = sampleSpeciesProfile(speciesId, 0.99);
-    const tailBaseY = tailProf.centerY * (height * 0.5);
-    const tailBaseZ = -len * 0.48;
+    // 5. Tail
+    const tailSec = sampleSection(speciesId, 1);
+    const tailBaseY = (tailSec.top + tailSec.bot) * 0.5 * height * 0.5;
+    const tailBaseZ = -len * 0.488;
     const tailGroup = new THREE.Group();
     tailGroup.position.set(0, tailBaseY, tailBaseZ);
-
-    const tailGeo = buildCaudalFinGeo(speciesId, len, height, tailFork);
-    const tailMesh = new THREE.Mesh(tailGeo, finMat);
-    tailGroup.add(tailMesh);
+    const tailLen = len * WEIGHT_ALLOMETRY[speciesId].tailFrac;
+    const rootHalf = (tailSec.top - tailSec.bot) * 0.25 * height * 0.94;
+    const spread = isEsox ? 0.62 : speciesId === 'striped-bass' ? 0.6 : 0.52;
+    const lobe = isEsox ? 0.05 : speciesId === 'striped-bass' ? 0.06 : 0.17;
+    const tailGeo = buildFin({
+      rays: 22,
+      root: (f) => [(0.5 - f) * 2 * rootHalf, 0],
+      angle: (f) =>
+        isSturgeon
+          ? THREE.MathUtils.lerp(0.98, 2.45, f)
+          : Math.PI / 2 + (f - 0.5) * 2 * spread,
+      length: (f) => {
+        const e = Math.abs(f - 0.5) * 2; // 0 at the fork, 1 at the lobe edges
+        if (isSturgeon) {
+          return tailLen * (f < 0.5 ? 0.42 + 0.72 * Math.pow(1 - f * 2, 1.7) : 0.42 + 0.14 * Math.sin((f - 0.5) * 5));
+        }
+        const fork = 1 - tailFork * 1.5 * Math.pow(1 - e, 1.4);
+        const round = 1 - lobe * THREE.MathUtils.smoothstep(e, 0.68, 1);
+        return tailLen * 1.12 * fork * round;
+      },
+      curl: 0,
+      ripple: width * 0.06,
+      rootColor: flank.clone().lerp(dorsal, 0.4),
+      tipColor: olive ? topTip : finTip,
+    });
+    tailGroup.add(new THREE.Mesh(tailGeo, softMat));
+    if (isSturgeon) {
+      // The spine continues out along the upper lobe
+      const shaft = new THREE.ConeGeometry(rootHalf * 0.62, tailLen * 0.95, 10, 6);
+      shaft.translate(0, tailLen * 0.475, 0);
+      shaft.scale(0.55, 1, 1);
+      shaft.rotateX(-0.98);
+      shaft.translate(0, rootHalf * 0.42, 0);
+      tailGroup.add(
+        new THREE.Mesh(shaft, new THREE.MeshPhysicalMaterial({ color: '#6b6250', roughness: 0.45, clearcoat: 0.5 }))
+      );
+    }
     root.add(tailGroup);
 
-    // 9. Sturgeon-exclusive 5 rows of sculpted 3D diamond bony scutes + 4 animated barbels
+    // 6. Sturgeon scutes and barbels
     let scuteMesh: THREE.Mesh | null = null;
     let scuteBasePositions: Float32Array | null = null;
     const barbels: BarbelsRef[] = [];
 
     if (isSturgeon) {
-      const scuteData = buildSturgeonScutesGeometry(len, height, width);
+      const scuteData = buildSturgeonScutesGeometry(dims);
       const scuteMat = new THREE.MeshPhysicalMaterial({
         vertexColors: true,
-        roughness: 0.42,
-        metalness: 0.08,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.22,
+        roughness: 0.5,
+        clearcoat: 0.4,
+        clearcoatRoughness: 0.35,
       });
       scuteMesh = new THREE.Mesh(scuteData.geometry, scuteMat);
       scuteBasePositions = scuteData.basePositions;
       root.add(scuteMesh);
 
-      // 4 animated dangling sensory barbels under the shovel rostrum
       const barbelMat = new THREE.MeshPhysicalMaterial({
-        color: '#9b8d6a',
+        color: '#8a7a5f',
         roughness: 0.58,
-        clearcoat: 0.5,
+        clearcoat: 0.4,
       });
-      const barbelXFracs = [-0.28, -0.095, 0.095, 0.28];
-      const barbelS = 0.115;
-      const barbelProf = sampleSpeciesProfile('sturgeon', barbelS);
-      const barbelBaseY = (barbelProf.centerY + barbelProf.botY * 0.62) * (height * 0.5);
-      const barbelBaseZ = (0.5 - barbelS) * len;
-
-      barbelXFracs.forEach((bx, idx) => {
-        const outerBoost = Math.abs(bx) > 0.2 ? 1.18 : 0.92;
-        const bLen = height * 0.44 * outerBoost;
+      const barbelS = 0.075;
+      const belly = sampleSection('sturgeon', barbelS);
+      [-0.24, -0.09, 0.09, 0.24].forEach((bx, idx) => {
+        const bLen = height * (Math.abs(bx) > 0.2 ? 0.3 : 0.25);
         const curve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(bx * width * 0.08, -bLen * 0.48, -bLen * 0.14),
-          new THREE.Vector3(bx * width * 0.15, -bLen * 0.95, -bLen * 0.36),
+          new THREE.Vector3(bx * width * 0.08, -bLen * 0.5, -bLen * 0.16),
+          new THREE.Vector3(bx * width * 0.15, -bLen * 0.92, -bLen * 0.42),
         ]);
-        const bGeo = new THREE.TubeGeometry(curve, 7, Math.max(0.0022, width * 0.016), 5, false);
         const bGroup = new THREE.Group();
-        bGroup.position.set(bx * width, barbelBaseY, barbelBaseZ);
-        bGroup.add(new THREE.Mesh(bGeo, barbelMat));
+        bGroup.position.set(bx * width, belly.bot * 0.84 * height * 0.5, (0.5 - barbelS) * len);
+        bGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 8, width * 0.013, 6, false), barbelMat));
         const baseRotX = 0.2;
         const baseRotZ = bx * 0.28;
         bGroup.rotation.set(baseRotX, 0, baseRotZ);
         root.add(bGroup);
-        barbels.push({
-          group: bGroup,
-          baseRotX,
-          baseRotZ,
-          phaseOffset: idx * 0.65,
-        });
+        barbels.push({ group: bGroup, baseRotX, baseRotZ, phaseOffset: idx * 0.65 });
       });
     }
+
+    const jawPivot = jawParts?.jaw ?? null;
+    const jawMaxAngle = jawParts?.maxAngle ?? 0;
+    const jawBaseRotX = 0;
 
     const rig: FishRig = {
       bodyLen: len,

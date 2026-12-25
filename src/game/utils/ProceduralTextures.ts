@@ -53,76 +53,53 @@ export function createBoatDecalTexture(flipped = false): THREE.CanvasTexture {
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const { canvas, ctx } = makeCanvas(1024, 256);
-  ctx.clearRect(0, 0, 1024, 256);
+  const W = 2048;
+  const H = 192;
+  const { canvas, ctx } = makeCanvas(W, H);
+  ctx.clearRect(0, 0, W, H);
+  // p runs stern (0) to bow (1); mirrored per side so the lettering always reads correctly
+  const X = (p: number): number => (flipped ? p : 1 - p) * W;
 
-  // Sweeping metallic charcoal + silver racing stripe
-  const grad = ctx.createLinearGradient(60, 0, 960, 0);
-  grad.addColorStop(0, 'rgba(20,24,28,0)');
-  grad.addColorStop(0.12, 'rgba(18,21,26,0.92)');
-  grad.addColorStop(0.75, 'rgba(26,30,36,0.95)');
-  grad.addColorStop(1, 'rgba(20,24,28,0.12)');
+  // Twin pinstripes running forward, tapering out toward the bow
+  const stripe = (y: number, h: number, p0: number, p1: number, color: string): void => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(X(p0), y);
+    ctx.lineTo(X(p1), y);
+    ctx.lineTo(X(p1 - 0.02), y + h);
+    ctx.lineTo(X(p0), y + h);
+    ctx.closePath();
+    ctx.fill();
+  };
+  stripe(34, 13, 0.24, 0.97, '#5b4a4c');
+  stripe(56, 13, 0.24, 0.94, '#17181b');
 
-  ctx.save();
-  if (flipped) {
-    // Keep text readable from port side (right-to-left geometry mapping handles orientation)
-  }
-
-  ctx.beginPath();
-  ctx.moveTo(40, 152);
-  ctx.lineTo(980, 96);
-  ctx.lineTo(940, 142);
-  ctx.lineTo(90, 186);
-  ctx.closePath();
-  ctx.fillStyle = grad;
+  // Teardrop badge: round toward the bow, sweeping to a point at the stern
+  const swoosh = (grow: number): void => {
+    ctx.beginPath();
+    ctx.moveTo(X(0.012), 34 - grow * 0.3);
+    ctx.quadraticCurveTo(X(0.14), 14 - grow, X(0.29 + grow / W), 30 - grow);
+    ctx.bezierCurveTo(X(0.312 + grow / W), 80, X(0.27), 172 + grow, X(0.19), 170 + grow);
+    ctx.quadraticCurveTo(X(0.08), 160 + grow, X(0.012), 34 - grow * 0.3);
+    ctx.closePath();
+  };
+  swoosh(0);
+  ctx.fillStyle = '#23262b';
   ctx.fill();
-
-  // Crisp brushed silver pinstripe above & below
-  ctx.beginPath();
-  ctx.moveTo(75, 144);
-  ctx.lineTo(985, 86);
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = 'rgba(235, 240, 246, 0.92)';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#c9cdd3';
   ctx.stroke();
 
-  ctx.beginPath();
-  ctx.moveTo(115, 192);
-  ctx.lineTo(930, 148);
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = 'rgba(218, 224, 232, 0.72)';
-  ctx.stroke();
+  ctx.font = 'italic 900 104px "Outfit", "Arial Black", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.letterSpacing = '2px';
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#0d0e10';
+  ctx.strokeText('LOWE', X(0.175), 92);
+  ctx.fillStyle = '#e4e6ea';
+  ctx.fillText('LOWE', X(0.175), 92);
 
-  // "LOWE" wordmark
-  ctx.font = 'italic 900 72px "Outfit", sans-serif';
-  ctx.fillStyle = '#f2f5f8';
-  ctx.strokeStyle = '#121519';
-  ctx.lineWidth = 5;
-  ctx.letterSpacing = '6px';
-  ctx.strokeText('LOWE', 180, 134);
-  ctx.fillText('LOWE', 180, 134);
-
-  // "STINGER 165" model badge
-  ctx.font = 'italic 700 32px "Outfit", sans-serif';
-  ctx.fillStyle = '#e5e9ef';
-  ctx.strokeStyle = '#111417';
-  ctx.lineWidth = 3;
-  ctx.strokeText('STINGER 165', 470, 128);
-  ctx.fillText('STINGER 165', 470, 128);
-
-  // Small crimson accent chevron near stern
-  ctx.beginPath();
-  ctx.moveTo(735, 102);
-  ctx.lineTo(790, 102);
-  ctx.lineTo(765, 126);
-  ctx.lineTo(710, 126);
-  ctx.closePath();
-  ctx.fillStyle = '#e03131';
-  ctx.fill();
-
-  // Subtle metallic bevel tag
-  ctx.font = '600 18px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(220,226,235,0.88)';
-  ctx.fillText('MOD-V ALL-WELDED', 476, 159);
 
   ctx.restore();
   return finalizeTexture(key, canvas, 1, 1, true);

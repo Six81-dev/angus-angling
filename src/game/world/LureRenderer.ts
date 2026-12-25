@@ -775,23 +775,24 @@ export class LureRenderer {
       roughness: 0.45,
       metalness: 0.35,
     });
-    const irisMat = new THREE.MeshPhysicalMaterial({
+    // One epoxy-domed cap with the foil printed under a glossy clearcoat
+    const domeMat = new THREE.MeshPhysicalMaterial({
       map: irisTex,
-      metalness: 0.62,
-      roughness: 0.16,
-      clearcoat: 0.6,
-    });
-    const lensMat = new THREE.MeshPhysicalMaterial({
-      color: '#f2f9ff',
-      transparent: true,
-      opacity: 0.44,
-      roughness: 0.03,
-      metalness: 0.05,
+      metalness: 0.25,
+      roughness: 0.3,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
-      ior: 1.54,
-      depthWrite: false,
+      clearcoatRoughness: 0.03,
     });
+    const capR = r * 1.12;
+    const capAngle = Math.asin(r / capR);
+    const domeGeo = new THREE.SphereGeometry(capR, 28, 10, 0, Math.PI * 2, 0, capAngle);
+    domeGeo.rotateX(Math.PI / 2);
+    domeGeo.translate(0, 0, -capR * Math.cos(capAngle));
+    const dp = domeGeo.getAttribute('position') as THREE.BufferAttribute;
+    const duv = domeGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < dp.count; i++) {
+      duv.setXY(i, 0.5 + (dp.getX(i) / r) * 0.5, 0.5 + (dp.getY(i) / r) * 0.5);
+    }
 
     for (const side of [-1, 1]) {
       const eyeGroup = new THREE.Group();
@@ -804,17 +805,8 @@ export class LureRenderer {
       bezel.position.z = -r * 0.06;
       eyeGroup.add(bezel);
 
-      // Holographic iris & pupil plate
-      const iris = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.98, r * 0.98, r * 0.18, 20), irisMat);
-      iris.rotation.x = Math.PI / 2;
-      iris.position.z = -r * 0.04;
-      eyeGroup.add(iris);
-
-      // Domed crystal-clear 3D epoxy lens
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(r * 0.99, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), lensMat);
-      dome.rotation.x = Math.PI / 2;
-      dome.scale.set(1, 0.52, 1);
-      dome.position.z = r * 0.02;
+      const dome = new THREE.Mesh(domeGeo, domeMat);
+      dome.scale.z = 0.7;
       eyeGroup.add(dome);
 
       parent.add(eyeGroup);
@@ -1573,7 +1565,8 @@ export class LureRenderer {
     seg0.position.set(0, 0, 0.112);
     const s0Geo = this.createLoftedBodyGeometry(
       [
-        { z: 0.010, halfWidth: 0.042, topY: 0.052, bottomY: -0.049, flankExp: 0.76 },
+        { z: 0.010, halfWidth: 0.038, topY: 0.046, bottomY: -0.043, flankExp: 0.8 },
+        { z: -0.004, halfWidth: 0.0445, topY: 0.056, bottomY: -0.052, flankExp: 0.75 },
         { z: -0.025, halfWidth: 0.045, topY: 0.059, bottomY: -0.055, flankExp: 0.74 },
         { z: -0.070, halfWidth: 0.041, topY: 0.056, bottomY: -0.052, flankExp: 0.76 },
         { z: -0.106, halfWidth: 0.036, topY: 0.049, bottomY: -0.044, flankExp: 0.78 },
@@ -1647,37 +1640,25 @@ export class LureRenderer {
     const seg3 = new THREE.Group();
     seg3.position.set(0, 0, -0.098);
 
-    const bootShape = new THREE.Shape();
-    bootShape.moveTo(0, 0.016);
-    bootShape.quadraticCurveTo(-0.024, 0.062, -0.058, 0.066);
-    bootShape.quadraticCurveTo(-0.084, 0.056, -0.082, 0.004);
-    bootShape.quadraticCurveTo(-0.076, -0.052, -0.044, -0.068);
-    bootShape.quadraticCurveTo(-0.016, -0.062, 0, -0.016);
-    bootShape.closePath();
-
-    const paddleGeo = new THREE.ExtrudeGeometry(bootShape, {
-      depth: 0.012,
-      bevelEnabled: true,
-      bevelThickness: 0.0045,
-      bevelSize: 0.0038,
-      bevelSegments: 3,
-      curveSegments: 16,
-    });
-    paddleGeo.rotateY(Math.PI / 2);
-    paddleGeo.translate(-0.006, 0, 0.006);
-    const paddle = new THREE.Mesh(paddleGeo, softMat);
-    paddle.rotation.y = 0.24; // slight hydrodynamic cant to trigger instant kick
-    paddle.rotation.x = 0.14;
-    seg3.add(paddle);
-
-    // Subtle molded radiating boot ribs on both sides of the paddle face
-    for (let i = -1; i <= 1; i++) {
-      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.005, 0.056), softMat);
-      rib.position.set(0, i * 0.024, -0.036);
-      rib.rotation.x = -i * 0.22 + 0.14;
-      rib.rotation.y = 0.24;
-      seg3.add(rib);
+    // Thick rounded boot set across the flow, with a molded neck running into it
+    const paddleGeo = new THREE.SphereGeometry(1, 28, 20);
+    const pp = paddleGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pp.count; i++) {
+      const y = pp.getY(i);
+      const wide = 0.036 * (1 - 0.22 * y); // broader at the bottom
+      const cup = 0.008 * (pp.getX(i) ** 2 + y * y); // edges curl back
+      pp.setXYZ(i, pp.getX(i) * wide, y * 0.05, pp.getZ(i) * 0.0085 - cup);
     }
+    paddleGeo.computeVertexNormals();
+    const paddle = new THREE.Mesh(paddleGeo, softMat);
+    paddle.position.set(0, -0.016, -0.03);
+    paddle.rotation.x = 0.5;
+    seg3.add(paddle);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.02, 0.036, 18), softMat);
+    neck.rotation.x = Math.PI / 2 + 0.12;
+    neck.scale.x = 0.8;
+    neck.position.set(0, -0.003, -0.016);
+    seg3.add(neck);
 
     seg2.add(seg3);
 
@@ -1727,7 +1708,7 @@ export class LureRenderer {
       clearcoatRoughness: 0.16,
     });
     const wormClitellumMat = new THREE.MeshPhysicalMaterial({
-      color: '#c98e7b',
+      color: '#a5664f',
       roughness: 0.28,
       metalness: 0.04,
       clearcoat: 0.85,
