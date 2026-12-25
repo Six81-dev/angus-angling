@@ -5,10 +5,21 @@ import {
   getBarkPBR,
   getBridgeMasonryPBR,
   getMapleCutout,
+  getRiverBoulderPBR,
   getRiverbedPBR,
   getSpruceCutout,
   getWeedCutout,
 } from '../utils/AssetTextures';
+
+export interface RockCollider {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  topY: number;
+}
 
 export interface WeatherLightingSpec {
   sunDir: THREE.Vector3;
@@ -404,60 +415,160 @@ function createSpruceTrunkGeometry(): THREE.BufferGeometry {
   return mergeSimpleGeometries(parts);
 }
 
-/** Creates an organic noise-displaced smooth granite boulder with flat underside & mossy top vertex tint. */
-function createSculptedBoulderGeometry(seed: number, flattenY = 0.72): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(0.9, 2);
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+type BoulderStyle = 'granite' | 'shale' | 'erratic';
+
+/**
+ * Creates an angular, fractured river boulder with cleavage planes, ridged craggy noise,
+ * horizontal bedding strata (for shale), box-projected UVs (zero polar pinching/seams),
+ * flattened bedded underside, and AO/moisture/moss vertex shading.
+ */
+function createSculptedBoulderGeometry(
+  seed: number,
+  style: BoulderStyle = 'granite',
+  flattenY = 0.68
+): THREE.BufferGeometry {
+  const baseGeo = new THREE.IcosahedronGeometry(0.95, 3);
+  const pos = baseGeo.getAttribute('position') as THREE.BufferAttribute;
   const v = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+
+  // Deterministic cleavage / fracture planes that shear organic rock facets
+  const planeCount = style === 'shale' ? 4 : style === 'erratic' ? 3 : 4;
+  const planes: Array<{ n: THREE.Vector3; dist: number; power: number }> = [];
+  for (let p = 0; p < planeCount; p++) {
+    const theta = (seed * 3.17 + p * 2.13) % (Math.PI * 2);
+    const phi = 0.35 + ((Math.sin(seed * 7.3 + p * 4.9) * 0.5 + 0.5) * 1.15);
+    const n = new THREE.Vector3(
+      Math.sin(phi) * Math.cos(theta),
+      Math.cos(phi) * (style === 'shale' ? 1.4 : 0.72),
+      Math.sin(phi) * Math.sin(theta)
+    ).normalize();
+    const dist =
+      style === 'shale'
+        ? 0.54 + (Math.sin(seed * 5.1 + p * 3.3) * 0.5 + 0.5) * 0.22
+        : 0.62 + (Math.cos(seed * 4.7 + p * 2.8) * 0.5 + 0.5) * 0.22;
+    planes.push({ n, dist, power: style === 'shale' ? 0.76 : 0.62 });
+  }
+
+  // Record relative indentation for natural crevice ambient occlusion
+  const aoFactor = new Float32Array(pos.count);
 
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
-    const dir = v.clone().normalize();
+    dir.copy(v).normalize();
 
-    const n1 = Math.sin(dir.x * 2.9 + seed) * Math.cos(dir.z * 2.6 - seed * 0.7) * 0.18;
-    const n2 = Math.sin((dir.y + dir.x) * 4.7 + seed * 1.9) * 0.1;
-    const n3 = Math.cos(dir.z * 6.3 - dir.y * 5.2 + seed * 2.7) * 0.055;
-    const r = 0.9 * (1.0 + n1 + n2 + n3);
+    // Multi-octave ridged noise for crisp crags and ledges
+    const w1 = 1.0 - Math.abs(Math.sin(dir.x * 2.8 + seed) * Math.cos(dir.z * 2.5 - seed * 0.7));
+    const w2 = 1.0 - Math.abs(Math.sin((dir.y + dir.x * 0.8) * 5.2 + seed * 1.9));
+    const w3 = Math.cos(dir.z * 8.4 - dir.y * 6.9 + seed * 2.7);
 
-    let x = dir.x * r * 1.08;
+    // Subtle horizontal bedding ledges on fractured river shale
+    const strata =
+      style === 'shale'
+        ? Math.sin(dir.y * 13.5 + dir.x * 1.8 + seed) * 0.055
+        : Math.sin(dir.y * 7.2 + seed * 0.5) * 0.022;
+
+    let r =
+      0.92 *
+      (0.86 +
+        w1 * (style === 'erratic' ? 0.22 : 0.16) +
+        w2 * 0.095 +
+        w3 * 0.04 +
+        strata);
+
+    // Apply angular rock aspect variation
+    const sx = style === 'shale' ? 1.18 : style === 'erratic' ? 0.96 : 1.08;
+    const sz = style === 'shale' ? 1.04 : style === 'erratic' ? 1.12 : 0.96;
+
+    let x = dir.x * r * sx;
     let y = dir.y * r * flattenY;
-    let z = dir.z * r * 0.96;
+    let z = dir.z * r * sz;
 
-    // Flatten underside softly so rocks sit firmly bedded in gravel
-    if (y < -0.22) {
-      y = -0.22 + (y + 0.22) * 0.32;
+    // Shear against fracture cleavage planes
+    const pt = v.set(x, y, z);
+    let maxCut = 0;
+    for (let p = 0; p < planes.length; p++) {
+      const pl = planes[p];
+      const d = pt.dot(pl.n);
+      if (d > pl.dist) {
+        const cut = (d - pl.dist) * pl.power;
+        pt.addScaledVector(pl.n, -cut);
+        if (cut > maxCut) maxCut = cut;
+      }
+    }
+    x = pt.x;
+    y = pt.y;
+    z = pt.z;
+
+    // Flatten underside softly so rocks bed solidly in riverbed cobble
+    if (y < -0.24) {
+      y = -0.24 + (y + 0.24) * 0.28;
     }
 
     pos.setXYZ(i, x, y, z);
+    const radial = Math.hypot(x, y, z);
+    aoFactor[i] = THREE.MathUtils.clamp(0.76 + (radial - 0.58) * 0.55 - maxCut * 0.32, 0.56, 1.08);
   }
 
-  pos.needsUpdate = true;
+  // Convert to non-indexed geometry for crisp box-projected per-triangle UVs (zero polar seam/pinching)
+  baseGeo.setAttribute('aAo', new THREE.BufferAttribute(aoFactor, 1));
+  const geo = baseGeo.toNonIndexed();
+  baseGeo.dispose();
+
   geo.computeVertexNormals();
 
-  // Apply subtle vertex colors: dark wet underside -> flecked granite -> olive-moss top
-  const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-  const cBottom = new THREE.Color('#3e3e39');
-  const cMid = new THREE.Color('#7a756a');
-  const cMoss = new THREE.Color('#5a6b46');
-  const tmp = new THREE.Color();
+  const gPos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const gNorm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const gAo = geo.getAttribute('aAo') as THREE.BufferAttribute;
+  const uvs = new Float32Array(gPos.count * 2);
+  const colors = new Float32Array(gPos.count * 3);
 
-  for (let i = 0; i < pos.count; i++) {
-    const ny = norm.getY(i);
-    const px = pos.getX(i);
-    const pz = pos.getZ(i);
-    const fleck = 0.9 + 0.14 * Math.sin(px * 9.0 + seed) * Math.cos(pz * 9.0 - seed);
-    if (ny >= 0.0) {
-      const mossMask = THREE.MathUtils.smoothstep(ny, 0.28, 0.88);
-      tmp.copy(cMid).lerp(cMoss, mossMask * 0.78);
-    } else {
-      tmp.copy(cMid).lerp(cBottom, Math.min(1, -ny * 1.15));
+  const uvScale = 0.75;
+  const cBottom = new THREE.Color('#32332e'); // Dark wet bedded base
+  const cMid = new THREE.Color('#8c877c');    // Flecked granite stone midtone
+  const cMoss = new THREE.Color('#556944');   // Olive-green submerged river moss/algae
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < gPos.count; i += 3) {
+    // Choose dominant triangle normal axis for consistent, distortion-free triplanar box projection
+    const nx = Math.abs(gNorm.getX(i) + gNorm.getX(i + 1) + gNorm.getX(i + 2));
+    const ny = Math.abs(gNorm.getY(i) + gNorm.getY(i + 1) + gNorm.getY(i + 2));
+    const nz = Math.abs(gNorm.getZ(i) + gNorm.getZ(i + 1) + gNorm.getZ(i + 2));
+
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      const px = gPos.getX(idx);
+      const py = gPos.getY(idx);
+      const pz = gPos.getZ(idx);
+
+      if (ny >= nx && ny >= nz) {
+        uvs[idx * 2] = px * uvScale + seed * 0.13;
+        uvs[idx * 2 + 1] = pz * uvScale - seed * 0.09;
+      } else if (nx >= ny && nx >= nz) {
+        uvs[idx * 2] = pz * uvScale + seed * 0.11;
+        uvs[idx * 2 + 1] = py * uvScale + seed * 0.07;
+      } else {
+        uvs[idx * 2] = px * uvScale - seed * 0.07;
+        uvs[idx * 2 + 1] = py * uvScale + seed * 0.13;
+      }
+
+      const vNy = gNorm.getY(idx);
+      const ao = gAo.getX(idx);
+      if (vNy >= 0.0) {
+        const mossMask = THREE.MathUtils.smoothstep(vNy, 0.34, 0.9);
+        tmpCol.copy(cMid).lerp(cMoss, mossMask * (style === 'shale' ? 0.58 : 0.44));
+      } else {
+        tmpCol.copy(cMid).lerp(cBottom, Math.min(1, -vNy * 1.15));
+      }
+      tmpCol.multiplyScalar(ao);
+      colors[idx * 3] = tmpCol.r;
+      colors[idx * 3 + 1] = tmpCol.g;
+      colors[idx * 3 + 2] = tmpCol.b;
     }
-    tmp.multiplyScalar(fleck);
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
   }
+
+  geo.deleteAttribute('aAo');
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geo;
 }
@@ -721,7 +832,9 @@ export class Environment {
   // Shared sculpted underwater geometries
   private boulderGeoA!: THREE.BufferGeometry;
   private boulderGeoB!: THREE.BufferGeometry;
+  private boulderGeoC!: THREE.BufferGeometry;
   private boulderMat!: THREE.MeshStandardMaterial;
+  private rockColliders: RockCollider[] = [];
   private logMat!: THREE.MeshStandardMaterial;
   private weedClumpGeo!: THREE.BufferGeometry;
   private weedMat!: THREE.ShaderMaterial;
@@ -988,21 +1101,31 @@ export class Environment {
     this.spruceFoliageMat = makeFoliageMat(getSpruceCutout(), 0.35, 0.72, 0.72);
     this.mapleFoliageMat = makeFoliageMat(getMapleCutout(), 0.35, 1.25, 0.8);
 
+    // Shared photorealistic fractured granite/shale river boulder PBR texture + normal map
+    const boulderPBR = getRiverBoulderPBR(1.8, 1.8);
+
     // Riprap shoreline granite boulders
-    this.riprapGeo = createSculptedBoulderGeometry(4.1, 0.64);
+    this.riprapGeo = createSculptedBoulderGeometry(4.1, 'granite', 0.64);
     this.riprapMat = new THREE.MeshStandardMaterial({
+      map: boulderPBR.map,
+      normalMap: boulderPBR.normalMap,
+      normalScale: new THREE.Vector2(1.25, 1.25),
       vertexColors: true,
-      roughness: 0.9,
+      roughness: 0.84,
       metalness: 0.05,
     });
 
-    // Underwater boulder variants
-    this.boulderGeoA = createSculptedBoulderGeometry(1.7, 0.68);
-    this.boulderGeoB = createSculptedBoulderGeometry(6.4, 0.52);
+    // Underwater boulder variants (granite, fractured shale ledge, rounded erratic)
+    this.boulderGeoA = createSculptedBoulderGeometry(1.7, 'granite', 0.68);
+    this.boulderGeoB = createSculptedBoulderGeometry(6.4, 'shale', 0.48);
+    this.boulderGeoC = createSculptedBoulderGeometry(9.2, 'erratic', 0.78);
     this.boulderMat = new THREE.MeshStandardMaterial({
+      map: boulderPBR.map,
+      normalMap: boulderPBR.normalMap,
+      normalScale: new THREE.Vector2(1.45, 1.45),
       vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.06,
+      roughness: 0.56,
+      metalness: 0.08,
     });
 
     // Submerged driftwood log PBR material
@@ -2977,50 +3100,124 @@ export class Environment {
     pos.needsUpdate = true;
     this.riverbedMesh.geometry.computeVertexNormals();
 
-    // 2. Sculpted organic granite boulders (2 variants with flat undersides & mossy top tint)
-    const totalBoulders = Math.round(96 * spot.boulderDensity);
-    const countA = Math.ceil(totalBoulders * 0.55);
-    const countB = totalBoulders - countA;
-    const bouldersA = new THREE.InstancedMesh(this.boulderGeoA, this.boulderMat, countA);
-    const bouldersB = new THREE.InstancedMesh(this.boulderGeoB, this.boulderMat, countB);
+    // 2. Sculpted fractured river boulders (3 archetypes: granite, shale ledge, erratic) + companion cobble clusters
+    this.rockColliders.length = 0;
+    const totalBoulders = Math.round(110 * spot.boulderDensity);
+    const companionCount = 40;
+    const countA = Math.ceil(totalBoulders * 0.36);
+    const countB = Math.ceil(totalBoulders * 0.34) + Math.ceil(companionCount * 0.5);
+    const countC = totalBoulders - Math.ceil(totalBoulders * 0.36) - Math.ceil(totalBoulders * 0.34) + Math.floor(companionCount * 0.5);
+    const bouldersA = new THREE.InstancedMesh(this.boulderGeoA, this.boulderMat, Math.max(1, countA));
+    const bouldersB = new THREE.InstancedMesh(this.boulderGeoB, this.boulderMat, Math.max(1, countB));
+    const bouldersC = new THREE.InstancedMesh(this.boulderGeoC, this.boulderMat, Math.max(1, countC));
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
 
     let biA = 0;
     let biB = 0;
+    let biC = 0;
+    const placedLarge: Array<{ x: number; z: number; sx: number; sz: number }> = [];
+
     for (let i = 0; i < totalBoulders; i++) {
       const x = (rng() - 0.5) * 68;
       const z = -8 + rng() * 62;
       const y = getRiverbedHeight(x, z, spot.id);
       if (y > -0.6) continue;
-      const sx = 0.55 + rng() * 1.45;
-      const sy = 0.4 + rng() * 0.82;
-      const sz = 0.55 + rng() * 1.38;
-      dummy.position.set(x, y + sy * 0.28, z);
+      const sx = 0.58 + rng() * 1.48;
+      const sy = 0.44 + rng() * 0.86;
+      const sz = 0.58 + rng() * 1.42;
+      const cy = y + sy * 0.26;
+      dummy.position.set(x, cy, z);
       dummy.scale.set(sx, sy, sz);
-      dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
+      dummy.rotation.set((rng() - 0.5) * 0.32, rng() * Math.PI * 2, (rng() - 0.5) * 0.32);
       dummy.updateMatrix();
 
-      const tint = 0.8 + rng() * 0.34;
-      color.setRGB(tint, tint * 0.99, tint * 0.94);
+      const tint = 0.78 + rng() * 0.36;
+      color.setRGB(tint, tint * 0.99, tint * 0.93);
 
-      if (i % 2 === 0 && biA < countA) {
+      const mod = i % 3;
+      let flattenY = 0.68;
+      if (mod === 0 && biA < countA) {
         bouldersA.setMatrixAt(biA, dummy.matrix);
         bouldersA.setColorAt(biA, color);
         biA++;
+        flattenY = 0.68;
+      } else if (mod === 1 && biB < countB) {
+        bouldersB.setMatrixAt(biB, dummy.matrix);
+        bouldersB.setColorAt(biB, color);
+        biB++;
+        flattenY = 0.48;
+      } else if (biC < countC) {
+        bouldersC.setMatrixAt(biC, dummy.matrix);
+        bouldersC.setColorAt(biC, color);
+        biC++;
+        flattenY = 0.78;
+      } else if (biA < countA) {
+        bouldersA.setMatrixAt(biA, dummy.matrix);
+        bouldersA.setColorAt(biA, color);
+        biA++;
+        flattenY = 0.68;
       } else if (biB < countB) {
         bouldersB.setMatrixAt(biB, dummy.matrix);
         bouldersB.setColorAt(biB, color);
         biB++;
+        flattenY = 0.48;
+      } else {
+        continue;
+      }
+
+      const rx = sx * 0.88;
+      const ry = sy * flattenY * 0.84;
+      const rz = sz * 0.88;
+      this.rockColliders.push({ x, y: cy, z, rx, ry, rz, topY: cy + ry });
+      if (sx > 1.05 || sz > 1.05) {
+        placedLarge.push({ x, z, sx, sz });
       }
     }
+
+    // Companion smaller cobble stones clustered tightly around larger boulder bases
+    if (placedLarge.length > 0) {
+      for (let c = 0; c < companionCount; c++) {
+        const parent = placedLarge[Math.floor(rng() * placedLarge.length)];
+        const angle = rng() * Math.PI * 2;
+        const dist = (parent.sx + parent.sz) * 0.36 + 0.18 + rng() * 0.62;
+        const cx = parent.x + Math.cos(angle) * dist;
+        const cz = parent.z + Math.sin(angle) * dist;
+        const cyBed = getRiverbedHeight(cx, cz, spot.id);
+        if (cyBed > -0.55) continue;
+        const sx = 0.24 + rng() * 0.36;
+        const sy = 0.2 + rng() * 0.28;
+        const sz = 0.24 + rng() * 0.34;
+        const cy = cyBed + sy * 0.24;
+        dummy.position.set(cx, cy, cz);
+        dummy.scale.set(sx, sy, sz);
+        dummy.rotation.set((rng() - 0.5) * 0.45, rng() * Math.PI * 2, (rng() - 0.5) * 0.45);
+        dummy.updateMatrix();
+        const tint = 0.72 + rng() * 0.34;
+        color.setRGB(tint, tint * 0.98, tint * 0.92);
+
+        if (c % 2 === 0 && biB < countB) {
+          bouldersB.setMatrixAt(biB, dummy.matrix);
+          bouldersB.setColorAt(biB, color);
+          biB++;
+        } else if (biC < countC) {
+          bouldersC.setMatrixAt(biC, dummy.matrix);
+          bouldersC.setColorAt(biC, color);
+          biC++;
+        }
+      }
+    }
+
     bouldersA.count = biA;
     bouldersB.count = biB;
+    bouldersC.count = biC;
     bouldersA.instanceMatrix.needsUpdate = true;
     bouldersB.instanceMatrix.needsUpdate = true;
+    bouldersC.instanceMatrix.needsUpdate = true;
     if (bouldersA.instanceColor) bouldersA.instanceColor.needsUpdate = true;
     if (bouldersB.instanceColor) bouldersB.instanceColor.needsUpdate = true;
-    this.structureGroup.add(bouldersA, bouldersB);
+    if (bouldersC.instanceColor) bouldersC.instanceColor.needsUpdate = true;
+    this.structureGroup.add(bouldersA, bouldersB, bouldersC);
 
     // 3. Gnarly curved submerged driftwood logs with forked side stub branches
     for (let i = 0; i < spot.logCount; i++) {
@@ -3394,6 +3591,74 @@ export class Environment {
     }
   }
 
+  public resolveLureRockCollision(
+    lurePos: THREE.Vector3,
+    lureRadius = 0.17
+  ): { hit: boolean; normal: THREE.Vector3; impactDepth: number; rockTopY: number } {
+    const outNormal = new THREE.Vector3(0, 1, 0);
+    let hit = false;
+    let maxDepth = 0;
+    let hitTopY = lurePos.y;
+
+    for (let i = 0; i < this.rockColliders.length; i++) {
+      const r = this.rockColliders[i];
+      const ex = r.rx + lureRadius;
+      const ey = r.ry + lureRadius;
+      const ez = r.rz + lureRadius;
+
+      const dx = lurePos.x - r.x;
+      if (Math.abs(dx) > ex) continue;
+      const dz = lurePos.z - r.z;
+      if (Math.abs(dz) > ez) continue;
+      const dy = lurePos.y - r.y;
+      if (Math.abs(dy) > ey) continue;
+
+      const nx = dx / ex;
+      const ny = dy / ey;
+      const nz = dz / ez;
+      const qSq = nx * nx + ny * ny + nz * nz;
+      if (qSq < 1.0) {
+        const q = Math.sqrt(Math.max(1e-6, qSq));
+        const invQ = 1.0 / q;
+
+        // Project lure cleanly out onto the ellipsoid surface
+        let px = r.x + dx * invQ;
+        let py = r.y + dy * invQ;
+        let pz = r.z + dz * invQ;
+
+        // Surface gradient normal of the ellipsoid
+        const gx = dx / (ex * ex);
+        const gy = dy / (ey * ey);
+        const gz = dz / (ez * ez);
+        const gLen = Math.hypot(gx, gy, gz) || 1;
+        let nnx = gx / gLen;
+        let nny = gy / gLen;
+        let nnz = gz / gLen;
+
+        // Gentle upward bias so lures climb cleanly over rocks instead of pinning underneath
+        if (nny > -0.25) {
+          nny = Math.max(nny, 0.28);
+          const nLen = Math.hypot(nnx, nny, nnz) || 1;
+          nnx /= nLen;
+          nny /= nLen;
+          nnz /= nLen;
+          py = Math.max(py, r.y + (r.ry + lureRadius) * 0.12);
+        }
+
+        const depth = (1.0 - q) * Math.min(ex, ey, ez);
+        lurePos.set(px, py, pz);
+        hit = true;
+        if (depth >= maxDepth) {
+          maxDepth = depth;
+          outNormal.set(nnx, nny, nnz);
+          hitTopY = r.topY;
+        }
+      }
+    }
+
+    return { hit, normal: outNormal, impactDepth: maxDepth, rockTopY: hitTopY };
+  }
+
   public dispose(): void {
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
@@ -3414,6 +3679,7 @@ export class Environment {
       this.riprapGeo,
       this.boulderGeoA,
       this.boulderGeoB,
+      this.boulderGeoC,
       this.weedClumpGeo,
     ];
     for (const g of sharedGeos) g.dispose();

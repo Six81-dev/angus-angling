@@ -277,6 +277,44 @@ export class SoundEngine {
     this.playSplash(1.25);
   }
 
+  public playRockKnock(intensity = 0.7): void {
+    if (!this.ctx || !this.envFilter || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime;
+    const amp = Math.max(0.2, Math.min(1.2, intensity));
+
+    // Quick muffled woody/stony triangle clack (240 -> 115 Hz over 85ms)
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    const baseFreq = 225 + Math.random() * 45;
+    osc.frequency.setValueAtTime(baseFreq, t);
+    osc.frequency.exponentialRampToValueAtTime(110 + Math.random() * 18, t + 0.085);
+    og.gain.setValueAtTime(0.0001, t);
+    og.gain.linearRampToValueAtTime(0.11 * amp, t + 0.005);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    osc.connect(og);
+    og.connect(this.envFilter);
+    osc.start(t);
+    osc.stop(t + 0.095);
+
+    // Short gravelly scrape bandpass noise burst (360-680 Hz)
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(380 + Math.random() * 280, t);
+    bp.Q.value = 2.8;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.linearRampToValueAtTime(0.075 * amp, t + 0.008);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.078);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.envFilter);
+    src.start(t);
+    src.stop(t + 0.085);
+  }
+
   public playLureTick(lureId: LureId, speed: number): void {
     if (!this.ctx || !this.masterGain || this.muted || speed < 0.12) return;
     const now = performance.now();

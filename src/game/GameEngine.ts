@@ -111,6 +111,7 @@ export class GameEngine {
   private presentationScore = 0;
   private presentationTrigger = 0;
   private strikeCooldown = 0;
+  private rockHitCooldown = 0;
 
   // Follow telemetry
   private followingCount = 0;
@@ -1161,6 +1162,26 @@ export class GameEngine {
         maxDepthY,
         -Math.max(0.45, spec.minDepthM * 0.65)
       );
+
+      // Physical 3D lure-vs-rock collision & deflection response
+      this.rockHitCooldown = Math.max(0, this.rockHitCooldown - dt);
+      const rockHit = this.env.resolveLureRockCollision(this.lurePos, 0.17);
+      if (rockHit.hit) {
+        this.lurePos.y = Math.min(this.lurePos.y, -0.35);
+        if (this.rockHitCooldown <= 0) {
+          this.rockHitCooldown = 0.26;
+          this.lurePos.x += rockHit.normal.x * 0.11;
+          this.lurePos.y = Math.min(-0.35, this.lurePos.y + Math.max(0.05, rockHit.normal.y * 0.1));
+          this.lurePos.z += rockHit.normal.z * 0.08;
+          this.twitchImpulse = Math.max(this.twitchImpulse, 0.62);
+          this.lureRenderer.triggerSiltPuff();
+          this.env.spawnBubbles(this.lurePos, 8, 0.26);
+          this.sound.playRockKnock(isReeling ? 0.85 : 0.45);
+          this.cameraCtrl.addTrauma(0.055);
+          // Classic bass/muskie crankbait rock-deflection reaction strike bonus!
+          this.presentationTrigger = Math.min(1, this.presentationTrigger + 0.35);
+        }
+      }
 
       // Update camera velocity-lead vector from real frame displacement
       const invDt = 1 / Math.max(0.001, dt);

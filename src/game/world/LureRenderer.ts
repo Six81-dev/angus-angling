@@ -48,8 +48,9 @@ const MAX_BUBBLES = 96;
  */
 export class LureRenderer {
   public readonly group = new THREE.Group();
-  public readonly lineMesh: THREE.Line;
+  public readonly lineMesh: THREE.Line | null = null;
 
+  private readonly previewOnly: boolean;
   private readonly lureModels: Record<LureId, THREE.Group>;
   private readonly tiePoints: Record<LureId, THREE.Vector3>;
   private activeLureId: LureId = 'crankbait';
@@ -111,7 +112,7 @@ export class LureRenderer {
   };
 
   // Underwater micro-bubble cavitation trail (world space)
-  private readonly bubblePoints: THREE.Points;
+  private readonly bubblePoints: THREE.Points | null = null;
   private readonly bubblePositions = new Float32Array(MAX_BUBBLES * 3);
   private readonly bubbleSizes = new Float32Array(MAX_BUBBLES);
   private readonly bubbleAlphas = new Float32Array(MAX_BUBBLES);
@@ -127,7 +128,8 @@ export class LureRenderer {
   private readonly tmpVecC = new THREE.Vector3();
   private readonly tmpPrevPt = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, options?: { previewOnly?: boolean }) {
+    this.previewOnly = Boolean(options?.previewOnly);
     this.hammeredBumpTex = this.createHammeredBumpTexture();
     this.siltCloudTex = this.createSiltCloudTexture();
 
@@ -152,29 +154,32 @@ export class LureRenderer {
       this.group.add(model);
     });
 
-    // Layered multi-puff silt cloud plume for bottom-rig hops
-    this.initSiltPuffs();
+    this.linePositions = new Float32Array((this.lineSegments + 1) * 3);
     scene.add(this.group);
 
-    // Dynamic catenary fluorocarbon fishing line
-    this.linePositions = new Float32Array((this.lineSegments + 1) * 3);
-    const lineGeo = new THREE.BufferGeometry();
-    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.linePositions, 3));
-    const lineMat = new THREE.LineBasicMaterial({
-      color: '#eef8ff',
-      transparent: true,
-      opacity: 0.88,
-    });
-    this.lineMesh = new THREE.Line(lineGeo, lineMat);
-    this.lineMesh.frustumCulled = false;
-    scene.add(this.lineMesh);
+    if (!this.previewOnly) {
+      // Layered multi-puff silt cloud plume for bottom-rig hops
+      this.initSiltPuffs();
 
-    // Surface fishing-line V-wake chevron foam + rooster-tail spray
-    this.initLineWake(scene);
+      // Dynamic catenary fluorocarbon fishing line
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(this.linePositions, 3));
+      const lineMat = new THREE.LineBasicMaterial({
+        color: '#eef8ff',
+        transparent: true,
+        opacity: 0.88,
+      });
+      this.lineMesh = new THREE.Line(lineGeo, lineMat);
+      this.lineMesh.frustumCulled = false;
+      scene.add(this.lineMesh);
 
-    // Lightweight trailing underwater micro-bubble cavitation particle pool
-    this.bubblePoints = this.initBubbleSystem();
-    scene.add(this.bubblePoints);
+      // Surface fishing-line V-wake chevron foam + rooster-tail spray
+      this.initLineWake(scene);
+
+      // Lightweight trailing underwater micro-bubble cavitation particle pool
+      this.bubblePoints = this.initBubbleSystem();
+      scene.add(this.bubblePoints);
+    }
   }
 
   private initLineWake(scene: THREE.Scene): void {
@@ -2044,7 +2049,7 @@ export class LureRenderer {
       this.bubbleAlphas[i] = Math.sin(Math.min(1, p * 4.5) * Math.PI * 0.5) * (1 - p) * 0.78;
     }
 
-    if (dirty) {
+    if (dirty && this.bubblePoints) {
       (this.bubblePoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
       (this.bubblePoints.geometry.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
       (this.bubblePoints.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
@@ -2060,6 +2065,79 @@ export class LureRenderer {
     (Object.entries(this.lureModels) as [LureId, THREE.Group][]).forEach(([id, model]) => {
       model.visible = id === lureId;
     });
+  }
+
+  public getLureBounds(lureId: LureId): THREE.Box3 {
+    const prevVisible = this.group.visible;
+    const prevLure = this.activeLureId;
+    this.group.position.set(0, 0, 0);
+    this.group.rotation.set(0, 0, 0);
+    this.setLure(lureId);
+    const model = this.lureModels[lureId];
+    model.rotation.set(0, 0, 0);
+    this.group.visible = true;
+    this.group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model);
+    this.setLure(prevLure);
+    this.group.visible = prevVisible;
+    return box;
+  }
+
+  public updatePreview(dtRaw: number, time: number, lureId: LureId): void {
+    const dt = Math.min(0.05, Math.max(0.0, dtRaw));
+    if (this.activeLureId !== lureId) this.setLure(lureId);
+    this.group.visible = true;
+    this.group.position.set(0, 0, 0);
+    this.group.rotation.set(0, 0, 0);
+
+    const model = this.lureModels[lureId];
+    const spec = LURES[lureId];
+    model.rotation.set(0, 0, 0);
+
+    if (spec.actionStyle === 'wobble') {
+      const sway = Math.sin(time * 2.8) * 0.14;
+      this.crankHooks[0].rotation.z = sway;
+      this.crankHooks[0].rotation.x = Math.cos(time * 2.2) * 0.06;
+      this.crankHooks[1].rotation.z = Math.sin(time * 2.8 - 0.8) * 0.18;
+      this.crankHooks[1].rotation.x = -0.14;
+    } else if (spec.actionStyle === 'flash') {
+      this.bladeAngle += dt * 11.5;
+      this.spinnerAssembly.rotation.z = this.bladeAngle;
+      const strobe = Math.pow(Math.abs(Math.cos(this.bladeAngle * 2.0)), 6.0);
+      this.spinnerBladeMat.emissiveIntensity = 0.24 + strobe * 0.55;
+      const pulse = 1.0 + Math.sin(time * 4.5) * 0.08;
+      this.bucktailSkirt.scale.set(pulse, pulse, 1.06);
+      for (let i = 0; i < this.bucktailTufts.length; i++) {
+        const item = this.bucktailTufts[i];
+        const wave = Math.sin(time * 6.5 + item.phase);
+        item.mesh.rotation.x = item.baseRx * 0.85 + wave * item.amp * 0.65;
+        item.mesh.rotation.y = Math.cos(time * 5.0 + item.phase) * item.amp * 0.4;
+      }
+    } else if (spec.actionStyle === 'slash') {
+      for (let i = 0; i < this.jerkHooks.length; i++) {
+        const lag = i * 0.65 + 0.45;
+        this.jerkHooks[i].rotation.z = Math.sin(time * 2.9 - lag) * 0.12;
+        this.jerkHooks[i].rotation.x = (i === 2 ? -0.18 : 0) + Math.cos(time * 2.4 - lag) * 0.05;
+      }
+    } else if (spec.actionStyle === 'kick') {
+      const freq = 4.8;
+      this.swimbaitSegments[0].rotation.y = Math.sin(time * freq - 0.35) * 0.08;
+      this.swimbaitSegments[1].rotation.y = Math.sin(time * freq - 1.15) * 0.18;
+      this.swimbaitSegments[2].rotation.y = Math.sin(time * freq - 2.05) * 0.28;
+      this.swimbaitSegments[3].rotation.y = Math.sin(time * freq - 2.85) * 0.38;
+      this.swimbaitSegments[3].rotation.z = Math.cos(time * freq - 2.85) * 0.08;
+    } else if (spec.actionStyle === 'hop') {
+      this.bottomSinkerPivot.rotation.x = -0.14 + Math.sin(time * 2.8) * 0.07;
+      this.bottomSinkerPivot.rotation.z = Math.cos(time * 2.1) * 0.08;
+      for (let i = 0; i < this.wormSegments.length; i++) {
+        const seg = this.wormSegments[i];
+        const phase = time * 4.6 - i * 0.68;
+        const ramp = 0.04 + (i / this.wormSegments.length) * 0.14;
+        seg.rotation.y = Math.sin(phase) * ramp;
+        seg.rotation.x = Math.cos(phase * 0.72 + 0.5) * ramp * 0.4;
+      }
+    }
+    this.group.updateMatrixWorld(true);
   }
 
   public triggerSiltPuff(): void {
@@ -2249,6 +2327,8 @@ export class LureRenderer {
       }
     }
 
+    if (this.previewOnly || !this.lineMesh) return;
+
     // Update catenary fishing line connecting rod tip directly to active lure's nose line-tie loop
     const posAttr = this.lineMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     this.tmpVecB.copy(this.tiePoints[this.activeLureId]);
@@ -2410,16 +2490,18 @@ export class LureRenderer {
 
   public setVisible(visible: boolean): void {
     this.group.visible = visible;
-    this.lineMesh.visible = visible;
-    this.bubblePoints.visible = visible;
-    this.lineSprayPoints.visible = visible;
-    if (!visible) {
-      this.lineWakeMesh.visible = false;
-      this.lineWakeMat.opacity = 0;
-      this.smoothWakeIntensity = 0;
-      this.hasPrevLineEntry = false;
-      this.lineWakeState.active = false;
-      this.lineWakeState.intensity = 0;
+    if (this.lineMesh) this.lineMesh.visible = visible;
+    if (this.bubblePoints) this.bubblePoints.visible = visible;
+    if (!this.previewOnly) {
+      this.lineSprayPoints.visible = visible;
+      if (!visible) {
+        this.lineWakeMesh.visible = false;
+        this.lineWakeMat.opacity = 0;
+        this.smoothWakeIntensity = 0;
+        this.hasPrevLineEntry = false;
+        this.lineWakeState.active = false;
+        this.lineWakeState.intensity = 0;
+      }
     }
   }
 }

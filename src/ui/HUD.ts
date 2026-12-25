@@ -11,6 +11,7 @@ import {
 import { SPOTS, SPOT_LIST } from '../game/data/spots';
 import { LURES, LURE_LIST } from '../game/data/lures';
 import { SPECIES, TRIPLE_CROWN_SPECIES } from '../game/data/species';
+import { TackleBoxPreview } from './TackleBoxPreview';
 
 export interface HUDCallbacks {
   onLaunch: () => void;
@@ -71,6 +72,7 @@ export class HUD {
   private lastKeySig = '';
   private lastSkipperTipId = '';
   private lastCalloutId = 0;
+  private tacklePreview: TackleBoxPreview | null = null;
 
   // Persistent control interaction state (never disrupted by 20Hz ticks)
   private reelPointerId: number | null = null;
@@ -203,16 +205,20 @@ export class HUD {
       this.callbacks.onSpeedDelta(0.1);
       return;
     }
-    if (target.closest('#btn-close-drawer') || target.id === 'drawer-backdrop') {
+    if (target.closest('#btn-close-drawer') || target.closest('#btn-equip-lure') || target.id === 'drawer-backdrop') {
       this.drawer = 'none';
       if (this.lastState) this.render(this.lastState, true);
       return;
     }
     const lureBtn = target.closest('[data-lure]') as HTMLElement | null;
     if (lureBtn) {
-      this.callbacks.onSelectLure(lureBtn.dataset.lure as LureId);
-      this.drawer = 'none';
-      if (this.lastState) this.render(this.lastState, true);
+      const picked = lureBtn.dataset.lure as LureId;
+      if (this.lastState?.lureId === picked) {
+        this.drawer = 'none';
+        if (this.lastState) this.render(this.lastState, true);
+      } else {
+        this.callbacks.onSelectLure(picked);
+      }
       return;
     }
     const spotBtn = target.closest('[data-spot]') as HTMLElement | null;
@@ -371,6 +377,7 @@ export class HUD {
       this.lastSkipperTipId = '';
       this.lastCalloutId = 0;
       this.rebuildDom(state);
+      this.syncTacklePreview(state);
     }
 
     if (state.phase !== 'title') {
@@ -378,6 +385,28 @@ export class HUD {
       if (!this.sonarCollapsed) {
         this.drawSonar(state);
       }
+    }
+  }
+
+  private syncTacklePreview(state: HUDState): void {
+    if (this.drawer !== 'tackle' || state.phase === 'title' || state.phase === 'landed') {
+      this.tacklePreview?.pause();
+      return;
+    }
+    if (!this.tacklePreview) {
+      this.tacklePreview = new TackleBoxPreview();
+    }
+    const thumbs = this.tacklePreview.getThumbnails();
+    const imgEls = this.root.querySelectorAll<HTMLImageElement>('[data-lure-thumb]');
+    imgEls.forEach((img) => {
+      const id = img.dataset.lureThumb as LureId | undefined;
+      if (id && thumbs[id]) {
+        img.src = thumbs[id];
+      }
+    });
+    const stage = this.root.querySelector('#tackle-3d-stage') as HTMLElement | null;
+    if (stage) {
+      this.tacklePreview.mount(stage, state.lureId);
     }
   }
 
@@ -1055,9 +1084,11 @@ export class HUD {
 
   private renderDrawer(s: HUDState): string {
     if (this.drawer === 'tackle') {
+      const activeLure = LURES[s.lureId];
+      const activeTargets = activeLure.bestSpecies.map((id) => SPECIES[id].name).join(' · ');
       return `
         <div class="drawer-backdrop hud-interactive" id="drawer-backdrop">
-          <div class="drawer-modal">
+          <div class="drawer-modal tackle-drawer-modal">
             <div class="drawer-header">
               <div class="drawer-title">Tackle Box</div>
               <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
@@ -1066,21 +1097,39 @@ export class HUD {
               <span class="forecast-tag">${WEATHER_ICON[s.weather]} ${s.weather.toUpperCase()}</span>
               <span>${escapeHtml(s.weatherBiteNote)}</span>
             </div>
-            <div class="drawer-body drawer-grid-2">
+            <div class="tackle-showcase-bay">
+              <div class="tackle-3d-wrap">
+                <div id="tackle-3d-stage" class="tackle-3d-stage" aria-label="Interactive 3D lure model"></div>
+                <span class="tackle-spin-badge">⇄ Drag to Inspect 3D</span>
+              </div>
+              <div class="tackle-showcase-info">
+                <div class="tackle-showcase-eyebrow">Equipped · Key ${activeLure.hotkey}</div>
+                <div class="tackle-showcase-name">${activeLure.name}</div>
+                <div class="tackle-showcase-desc">${activeLure.description}</div>
+                <div class="option-meta-row">${activeLure.targetDepthFt[0]}–${activeLure.targetDepthFt[1]} ft · ${activeLure.shortAction}</div>
+                <div class="tackle-showcase-species">Best for: ${activeTargets}</div>
+                <button id="btn-equip-lure" class="btn-launch tackle-equip-btn">Fish This Lure</button>
+              </div>
+            </div>
+            <div class="drawer-body drawer-grid-2 tackle-cards-grid">
               ${LURE_LIST.map((l) => {
                 const targetNames = l.bestSpecies.map((id) => SPECIES[id].name).join(' · ');
                 return `
-                  <button class="option-card ${s.lureId === l.id ? 'selected' : ''}" data-lure="${l.id}">
-                    <div class="option-card-head">
-                      <span class="option-card-title" style="display:flex;align-items:center;gap:8px;">
-                        <span style="width:10px;height:10px;border-radius:50%;background:${l.primaryColor};border:1.5px solid #0a1113;display:inline-block;"></span>
-                        ${l.name}
-                      </span>
-                      <span class="option-tag">Key ${l.hotkey}</span>
+                  <button class="option-card lure-card ${s.lureId === l.id ? 'selected' : ''}" data-lure="${l.id}">
+                    <div class="lure-card-thumb-wrap">
+                      <img class="lure-card-3d-thumb" data-lure-thumb="${l.id}" alt="${l.name} 3D model" />
+                      <span class="option-tag lure-card-key">Key ${l.hotkey}</span>
                     </div>
-                    <div class="option-desc">${l.description}</div>
-                    <div class="option-meta-row">${l.targetDepthFt[0]}–${l.targetDepthFt[1]} ft · ${l.shortAction}</div>
-                    <div class="option-meta-row" style="color:var(--parchment-muted);margin-top:3px;">Best for: ${targetNames}</div>
+                    <div class="lure-card-content">
+                      <div class="option-card-head">
+                        <span class="option-card-title" style="display:flex;align-items:center;gap:7px;">
+                          <span style="width:9px;height:9px;border-radius:50%;background:${l.primaryColor};border:1.5px solid #0a1113;display:inline-block;flex:0 0 9px;"></span>
+                          ${l.name}
+                        </span>
+                      </div>
+                      <div class="option-meta-row">${l.targetDepthFt[0]}–${l.targetDepthFt[1]} ft · ${l.shortAction}</div>
+                      <div class="option-meta-row" style="color:var(--parchment-muted);margin-top:2px;">${targetNames}</div>
+                    </div>
                   </button>
                 `;
               }).join('')}
@@ -1312,6 +1361,8 @@ export class HUD {
     this.root.removeEventListener('pointerup', this.handlePointerUpOrCancel);
     this.root.removeEventListener('pointercancel', this.handlePointerUpOrCancel);
     window.removeEventListener('keydown', this.handleHotkey);
+    this.tacklePreview?.dispose();
+    this.tacklePreview = null;
   }
 }
 

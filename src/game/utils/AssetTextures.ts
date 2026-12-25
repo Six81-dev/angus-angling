@@ -139,6 +139,16 @@ export function getMapleCutout(): THREE.Texture {
   return loadTex('foliage_maple.png', { srgb: true, clamp: true, cutout: true });
 }
 
+export function getRiverBoulderPBR(repeatX = 1.8, repeatY = 1.8): {
+  map: THREE.Texture;
+  normalMap: THREE.Texture;
+} {
+  return {
+    map: loadTex('river_boulder.jpg', { srgb: true, repeatX, repeatY }),
+    normalMap: loadTex('river_boulder_normal.png', { srgb: false, repeatX, repeatY }),
+  };
+}
+
 export function getWeedCutout(): THREE.Texture {
   return loadTex('weed_milfoil.png', { srgb: true, clamp: true, cutout: true });
 }
