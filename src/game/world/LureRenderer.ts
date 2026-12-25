@@ -84,6 +84,32 @@ export class LureRenderer {
   private linePositions: Float32Array;
   private readonly lineSegments = 24;
 
+  // Surface fishing-line V-wake chevron mesh + rooster-tail spray pool
+  private lineWakeTex!: THREE.CanvasTexture;
+  private lineWakeMat!: THREE.MeshBasicMaterial;
+  private lineWakeMesh!: THREE.Mesh;
+  private lineSprayPoints!: THREE.Points;
+  private lineSprayTex!: THREE.CanvasTexture;
+  private readonly lineSprayCount = 36;
+  private lineSprayVelocities = new Float32Array(36 * 3);
+  private lineSprayAges = new Float32Array(36);
+  private lineSprayLives = new Float32Array(36);
+  private lineSprayCursor = 0;
+  private lineSprayAccum = 0;
+  private prevLineEntry = new THREE.Vector2();
+  private hasPrevLineEntry = false;
+  private smoothWakeDir = new THREE.Vector2(0, -1);
+  private smoothWakeIntensity = 0;
+
+  public lineWakeState = {
+    active: false,
+    x: 0,
+    z: 0,
+    dirX: 0,
+    dirZ: -1,
+    intensity: 0,
+  };
+
   // Underwater micro-bubble cavitation trail (world space)
   private readonly bubblePoints: THREE.Points;
   private readonly bubblePositions = new Float32Array(MAX_BUBBLES * 3);
@@ -99,6 +125,7 @@ export class LureRenderer {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
+  private readonly tmpPrevPt = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.hammeredBumpTex = this.createHammeredBumpTexture();
@@ -134,17 +161,143 @@ export class LureRenderer {
     const lineGeo = new THREE.BufferGeometry();
     lineGeo.setAttribute('position', new THREE.BufferAttribute(this.linePositions, 3));
     const lineMat = new THREE.LineBasicMaterial({
-      color: '#e1f0f7',
+      color: '#eef8ff',
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.88,
     });
     this.lineMesh = new THREE.Line(lineGeo, lineMat);
     this.lineMesh.frustumCulled = false;
     scene.add(this.lineMesh);
 
+    // Surface fishing-line V-wake chevron foam + rooster-tail spray
+    this.initLineWake(scene);
+
     // Lightweight trailing underwater micro-bubble cavitation particle pool
     this.bubblePoints = this.initBubbleSystem();
     scene.add(this.bubblePoints);
+  }
+
+  private initLineWake(scene: THREE.Scene): void {
+    // 256×256 procedural V-wake chevron foam texture (apex at top center y=10, arms flaring down to bottom)
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, size, size);
+
+    const apexX = size * 0.5;
+    const apexY = 10;
+
+    // Soft outer diffused wake arms
+    const drawArm = (side: number, spreadX: number, width: number, alpha: number) => {
+      const grad = ctx.createLinearGradient(apexX, apexY, apexX + side * spreadX, size - 6);
+      grad.addColorStop(0.0, `rgba(255, 255, 255, ${alpha})`);
+      grad.addColorStop(0.18, `rgba(240, 250, 255, ${alpha * 0.88})`);
+      grad.addColorStop(0.62, `rgba(222, 243, 252, ${alpha * 0.42})`);
+      grad.addColorStop(1.0, 'rgba(210, 236, 248, 0.0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(apexX + side * 2, apexY + 2);
+      ctx.quadraticCurveTo(apexX + side * spreadX * 0.46, size * 0.48, apexX + side * spreadX, size - 6);
+      ctx.stroke();
+    };
+
+    drawArm(-1, 108, 16, 0.42);
+    drawArm(1, 108, 16, 0.42);
+    drawArm(-1, 102, 6.5, 0.92);
+    drawArm(1, 102, 6.5, 0.92);
+    // Inner harmonic ripples
+    drawArm(-1, 62, 5.0, 0.48);
+    drawArm(1, 62, 5.0, 0.48);
+    drawArm(-1, 30, 4.0, 0.28);
+    drawArm(1, 30, 4.0, 0.28);
+
+    // Bright frothy apex where the taut line slices the river surface
+    const apexGrad = ctx.createRadialGradient(apexX, apexY + 2, 0, apexX, apexY + 2, 22);
+    apexGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+    apexGrad.addColorStop(0.45, 'rgba(235, 249, 255, 0.65)');
+    apexGrad.addColorStop(1, 'rgba(220, 242, 252, 0)');
+    ctx.fillStyle = apexGrad;
+    ctx.fillRect(apexX - 24, 0, 48, 40);
+
+    // Subtle frothy stipple along the V-arms for organic foam texture
+    for (let i = 0; i < 90; i++) {
+      const t = Math.random();
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const sx = apexX + side * (t * 102 + (Math.random() - 0.5) * 14);
+      const sy = apexY + t * (size - 20) + (Math.random() - 0.5) * 10;
+      const r = 1.5 + Math.random() * 3.8 * (0.4 + t * 0.6);
+      ctx.fillStyle = `rgba(255, 255, 255, ${(1 - t) * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    this.lineWakeTex = new THREE.CanvasTexture(canvas);
+    this.lineWakeTex.colorSpace = THREE.SRGBColorSpace;
+    this.lineWakeTex.needsUpdate = true;
+
+    const wakeGeo = new THREE.PlaneGeometry(1.85, 3.4);
+    wakeGeo.rotateX(-Math.PI / 2);
+    // Shift so canvas top (apex) sits at local (0, 0, 0) and wake trails along +Z
+    wakeGeo.translate(0, 0, 1.7);
+
+    this.lineWakeMat = new THREE.MeshBasicMaterial({
+      map: this.lineWakeTex,
+      color: '#f2fbff',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide,
+    });
+    this.lineWakeMesh = new THREE.Mesh(wakeGeo, this.lineWakeMat);
+    this.lineWakeMesh.position.y = 0.05;
+    this.lineWakeMesh.visible = false;
+    this.lineWakeMesh.renderOrder = 8;
+    scene.add(this.lineWakeMesh);
+
+    // 36-particle rooster-tail spray at line-entry apex
+    const sSize = 32;
+    const sCanvas = document.createElement('canvas');
+    sCanvas.width = sSize;
+    sCanvas.height = sSize;
+    const sCtx = sCanvas.getContext('2d')!;
+    const sGrad = sCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    sGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+    sGrad.addColorStop(0.5, 'rgba(232, 248, 255, 0.55)');
+    sGrad.addColorStop(1, 'rgba(220, 242, 252, 0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, sSize, sSize);
+    this.lineSprayTex = new THREE.CanvasTexture(sCanvas);
+    this.lineSprayTex.needsUpdate = true;
+
+    const sPos = new Float32Array(this.lineSprayCount * 3);
+    for (let i = 0; i < this.lineSprayCount; i++) {
+      sPos[i * 3 + 1] = -20;
+      this.lineSprayAges[i] = 99;
+      this.lineSprayLives[i] = 0.35;
+    }
+    const sGeo = new THREE.BufferGeometry();
+    sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    const sMat = new THREE.PointsMaterial({
+      color: '#f4fbff',
+      map: this.lineSprayTex,
+      size: 0.11,
+      alphaTest: 0.04,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.lineSprayPoints = new THREE.Points(sGeo, sMat);
+    this.lineSprayPoints.frustumCulled = false;
+    this.lineSprayPoints.renderOrder = 10;
+    scene.add(this.lineSprayPoints);
   }
 
   // ---------------------------------------------------------------------------
@@ -1925,6 +2078,7 @@ export class LureRenderer {
     isSubmerged: boolean;
     rodTip: THREE.Vector3;
     lineTightness: number;
+    currentSpeed?: number;
   }): void {
     const dt = Math.min(0.05, Math.max(0.0, params.dt));
     const t = params.time;
@@ -2106,18 +2260,168 @@ export class LureRenderer {
     const end = this.tmpVecB;
     const sag = (1 - Math.min(1, params.lineTightness)) * 0.85;
 
+    let entryFound = false;
+    let entryX = 0;
+    let entryZ = 0;
+
     for (let i = 0; i <= this.lineSegments; i++) {
       const u = i / this.lineSegments;
       this.tmpVecC.lerpVectors(start, end, u);
       this.tmpVecC.y -= Math.sin(u * Math.PI) * sag;
       posAttr.setXYZ(i, this.tmpVecC.x, this.tmpVecC.y, this.tmpVecC.z);
+
+      if (i > 0 && !entryFound) {
+        const prevY = this.tmpPrevPt.y;
+        const currY = this.tmpVecC.y;
+        if (prevY >= 0 && currY < 0) {
+          const frac = prevY / Math.max(1e-5, prevY - currY);
+          entryX = THREE.MathUtils.lerp(this.tmpPrevPt.x, this.tmpVecC.x, frac);
+          entryZ = THREE.MathUtils.lerp(this.tmpPrevPt.z, this.tmpVecC.z, frac);
+          entryFound = true;
+        }
+      }
+      this.tmpPrevPt.copy(this.tmpVecC);
     }
     posAttr.needsUpdate = true;
+
+    // Update fishing-line surface V-wake chevron mesh, shader wakeState, and rooster-tail spray
+    const currentSpd = params.currentSpeed ?? 0;
+    if (entryFound && params.isSubmerged && params.lineTightness > 0.1) {
+      let vx = -currentSpd * 0.55;
+      let vz = 0;
+      if (this.hasPrevLineEntry && dt > 0.001) {
+        vx = (entryX - this.prevLineEntry.x) / dt - currentSpd * 0.55;
+        vz = (entryZ - this.prevLineEntry.y) / dt;
+      }
+      this.prevLineEntry.set(entryX, entryZ);
+      this.hasPrevLineEntry = true;
+
+      const sliceSpeed = Math.hypot(vx, vz);
+      const lineLenDist = Math.hypot(entryX, entryZ);
+      const isValidSurface = lineLenDist > 1.2 && lineLenDist < 90;
+
+      if (isValidSurface) {
+        if (sliceSpeed > 0.18) {
+          const tx = vx / sliceSpeed;
+          const tz = vz / sliceSpeed;
+          const blend = Math.min(1, dt * 8.5);
+          this.smoothWakeDir.x = THREE.MathUtils.lerp(this.smoothWakeDir.x, tx, blend);
+          this.smoothWakeDir.y = THREE.MathUtils.lerp(this.smoothWakeDir.y, tz, blend);
+          const norm = this.smoothWakeDir.length();
+          if (norm > 1e-4) this.smoothWakeDir.divideScalar(norm);
+        }
+
+        // Intensity responds to lateral/forward slicing speed, retrieve tension, and twitch impulses
+        const targetIntensity = Math.min(
+          1.15,
+          Math.max(
+            params.retrieveSpeed * 0.72 * params.lineTightness,
+            Math.min(1.0, (sliceSpeed - 0.12) * 0.36) * (0.45 + 0.55 * params.lineTightness),
+            twitch * 0.65
+          )
+        );
+        this.smoothWakeIntensity = THREE.MathUtils.lerp(
+          this.smoothWakeIntensity,
+          targetIntensity,
+          Math.min(1, dt * 9.0)
+        );
+
+        const active = this.smoothWakeIntensity > 0.04;
+        this.lineWakeState.active = active;
+        this.lineWakeState.x = entryX;
+        this.lineWakeState.z = entryZ;
+        this.lineWakeState.dirX = this.smoothWakeDir.x;
+        this.lineWakeState.dirZ = this.smoothWakeDir.y;
+        this.lineWakeState.intensity = this.smoothWakeIntensity;
+
+        this.lineWakeMesh.visible = active && this.group.visible;
+        if (this.lineWakeMesh.visible) {
+          this.lineWakeMesh.position.set(entryX, 0.055, entryZ);
+          this.lineWakeMesh.rotation.y = Math.atan2(-this.smoothWakeDir.x, -this.smoothWakeDir.y);
+          const scaleW = 0.55 + this.smoothWakeIntensity * 0.72;
+          const scaleL = 0.6 + this.smoothWakeIntensity * 0.9;
+          this.lineWakeMesh.scale.set(scaleW, 1, scaleL);
+          this.lineWakeMat.opacity = Math.min(0.86, this.smoothWakeIntensity * 0.82);
+        }
+
+        // Rooster-tail spray droplets right at the cutting line apex
+        if (this.group.visible && (sliceSpeed > 0.9 || params.retrieveSpeed > 0.35)) {
+          const rate = 12 + this.smoothWakeIntensity * 34;
+          this.lineSprayAccum += dt * rate;
+          const spAttr = this.lineSprayPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+          let sDirty = false;
+          while (this.lineSprayAccum >= 1) {
+            this.lineSprayAccum -= 1;
+            const i = this.lineSprayCursor++ % this.lineSprayCount;
+            const side = Math.random() > 0.5 ? 1 : -1;
+            const rx = -this.smoothWakeDir.y * side;
+            const rz = this.smoothWakeDir.x * side;
+            spAttr.setXYZ(i, entryX + rx * 0.05, 0.05, entryZ + rz * 0.05);
+            const spread = 0.45 + Math.random() * 0.9;
+            this.lineSprayVelocities[i * 3] = -this.smoothWakeDir.x * (0.4 + Math.random() * 0.9) + rx * spread;
+            this.lineSprayVelocities[i * 3 + 1] = 0.9 + Math.random() * (1.2 + this.smoothWakeIntensity * 1.1);
+            this.lineSprayVelocities[i * 3 + 2] = -this.smoothWakeDir.y * (0.4 + Math.random() * 0.9) + rz * spread;
+            this.lineSprayAges[i] = 0;
+            this.lineSprayLives[i] = 0.24 + Math.random() * 0.22;
+            sDirty = true;
+          }
+          if (sDirty) spAttr.needsUpdate = true;
+        }
+      } else {
+        this.fadeOutLineWake(dt);
+      }
+    } else {
+      this.hasPrevLineEntry = false;
+      this.fadeOutLineWake(dt);
+    }
+
+    // Advance rooster-tail line spray droplets
+    const spPos = this.lineSprayPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let sprayMoved = false;
+    for (let i = 0; i < this.lineSprayCount; i++) {
+      if (this.lineSprayAges[i] < this.lineSprayLives[i]) {
+        this.lineSprayAges[i] += dt;
+        const idx = i * 3;
+        this.lineSprayVelocities[idx + 1] -= 10.5 * dt;
+        const nx = spPos.getX(i) + this.lineSprayVelocities[idx] * dt;
+        const ny = spPos.getY(i) + this.lineSprayVelocities[idx + 1] * dt;
+        const nz = spPos.getZ(i) + this.lineSprayVelocities[idx + 2] * dt;
+        if (this.lineSprayAges[i] >= this.lineSprayLives[i] || ny < -0.05) {
+          spPos.setY(i, -20);
+          this.lineSprayAges[i] = 99;
+        } else {
+          spPos.setXYZ(i, nx, ny, nz);
+        }
+        sprayMoved = true;
+      }
+    }
+    if (sprayMoved) spPos.needsUpdate = true;
+  }
+
+  private fadeOutLineWake(dt: number): void {
+    this.smoothWakeIntensity = Math.max(0, this.smoothWakeIntensity - dt * 4.5);
+    this.lineWakeState.intensity = this.smoothWakeIntensity;
+    this.lineWakeState.active = this.smoothWakeIntensity > 0.04;
+    if (this.lineWakeState.active && this.group.visible) {
+      this.lineWakeMat.opacity = Math.min(0.86, this.smoothWakeIntensity * 0.82);
+    } else {
+      this.lineWakeMesh.visible = false;
+      this.lineWakeMat.opacity = 0;
+    }
   }
 
   public setVisible(visible: boolean): void {
     this.group.visible = visible;
     this.lineMesh.visible = visible;
     this.bubblePoints.visible = visible;
+    this.lineSprayPoints.visible = visible;
+    if (!visible) {
+      this.lineWakeMesh.visible = false;
+      this.lineWakeMat.opacity = 0;
+      this.smoothWakeIntensity = 0;
+      this.hasPrevLineEntry = false;
+      this.lineWakeState.active = false;
+      this.lineWakeState.intensity = 0;
+    }
   }
 }

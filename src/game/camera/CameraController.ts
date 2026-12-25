@@ -67,6 +67,7 @@ export class CameraController {
     isStrike?: boolean;
     fishPos: THREE.Vector3 | null;
     fishBodyLen?: number;
+    fishStamina?: number;
     fishBreaching: boolean;
     fishFightPhase?: FishFightPhase | null;
     tension?: number;
@@ -89,6 +90,7 @@ export class CameraController {
       isStrike = false,
       fishPos,
       fishBodyLen = 0.8,
+      fishStamina = 1.0,
       fishBreaching,
       fishFightPhase = null,
       tension = 0.4,
@@ -229,8 +231,38 @@ export class CameraController {
       if (fishPos.x > 1.8) this.fightSideSign = -1;
       else if (fishPos.x < -1.8) this.fightSideSign = 1;
 
-      if (fishBreaching || this.surfaceCamHold > 0 || fishPos.z < 5.6) {
-        // Low dramatic surface broadcast angle bursting out to watch airborne leaps & splash plumes!
+      const inBoatFightRange =
+        fishPos.z < 14.5 ||
+        fishPos.y > -1.25 ||
+        (fishStamina < 0.5 && fishPos.z < 19.0);
+
+      if (inBoatFightRange) {
+        // Case A: Bow deck fight view — watch the line V-wake, surface boils, and breaching leaps from the red Lowe!
+        const deckCamX = THREE.MathUtils.clamp(
+          -fishPos.x * 0.14 + this.fightSideSign * 0.55,
+          -1.65,
+          1.65
+        );
+        this.desiredPos.set(
+          deckCamX,
+          2.28 + boatY + (fishBreaching ? 0.25 : 0),
+          0.15
+        );
+        this.desiredLook.set(
+          fishPos.x,
+          Math.max(-0.55, fishPos.y) + (fishBreaching ? 0.18 : 0.05),
+          fishPos.z
+        );
+        lerpRate = fishBreaching ? 7.8 : 6.0;
+        targetFov = fishBreaching ? baseFov - 5 : baseFov - 1;
+        if (tension > 0.72 || fishFightPhase === 'power-run') {
+          this.trauma = Math.max(
+            this.trauma,
+            tension > 0.72 ? (tension - 0.72) * 0.42 : 0.12
+          );
+        }
+      } else if (fishBreaching || this.surfaceCamHold > 0) {
+        // Case B: Far-out breach low-water broadcast angle bursting out to watch airborne leaps & splash plumes!
         this.desiredPos.set(
           fishPos.x * 0.38 + this.fightSideSign * 2.55,
           1.55 + boatY + Math.max(0, fishPos.y * 0.38),
@@ -249,7 +281,7 @@ export class CameraController {
         useSpringArm = true;
         targetFov = fishBreaching ? baseFov - 6 : baseFov - 2;
       } else {
-        // Anchored underwater fight spring-arm scaled to fish body length & active fight phase
+        // Case C: Anchored underwater fight spring-arm scaled to fish body length & active fight phase
         useSpringArm = true;
         if (this.prevMode !== 'fight') {
           this.lureAnchor.copy(fishPos);
@@ -304,11 +336,22 @@ export class CameraController {
         }
       }
     } else if (mode === 'trophy' && fishPos) {
-      // Showcase trophy fish lifted proudly beside the crimson Lowe 165 Stinger gunwale
-      this.desiredPos.set(2.85, 1.85 + boatY, 4.9);
-      this.desiredLook.set(0.3, 0.85, 2.55);
-      lerpRate = 4.2;
-      targetFov = baseFov - 3;
+      // Hero 360° trophy showcase framing the gleaming fish in the upper 55% above the bottom plaque
+      const showcaseDist =
+        THREE.MathUtils.clamp(fishBodyLen * 1.38 + 0.55, 0.95, 2.45) *
+        Math.min(1.36, portraitBoost);
+      this.desiredPos.set(
+        fishPos.x + 0.15,
+        fishPos.y + 0.12 + boatY * 0.25,
+        fishPos.z + showcaseDist
+      );
+      this.desiredLook.set(
+        fishPos.x,
+        fishPos.y - showcaseDist * (aspect < 0.85 ? 0.2 : 0.15),
+        fishPos.z
+      );
+      lerpRate = 4.6;
+      targetFov = aspect < 0.85 ? 50 : 44;
     }
 
     if (!useSpringArm) {

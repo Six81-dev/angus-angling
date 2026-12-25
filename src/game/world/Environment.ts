@@ -731,14 +731,38 @@ export class Environment {
   private bubblePoints!: THREE.Points;
   private bubbleVelocities!: Float32Array;
 
+  private splashDroplets!: THREE.Points;
+  private dropletVelocities!: Float32Array;
+  private dropletAges!: Float32Array;
+  private dropletLifetimes!: Float32Array;
+  private dropletCursor = 0;
+  private foamPlumes: {
+    sprite: THREE.Sprite;
+    age: number;
+    life: number;
+    startScale: number;
+    endScale: number;
+    vx: number;
+    vz: number;
+  }[] = [];
+  private foamPlumeCursor = 0;
+  private surfaceFxTex!: THREE.CanvasTexture;
+  private dropletTex!: THREE.CanvasTexture;
+  private splashSlots: THREE.Vector4[] = [
+    new THREE.Vector4(0, 16, 99, 0),
+    new THREE.Vector4(0, 16, 99, 0),
+    new THREE.Vector4(0, 16, 99, 0),
+    new THREE.Vector4(0, 16, 99, 0),
+  ];
+  private splashCursor = 0;
+  private fishBoilVec = new THREE.Vector4(0, 0, 0, 1.5);
+
   private currentSpot: SpotConfig = SPOTS['walking-bridge'];
   private currentWeather: WeatherPreset = 'dawn';
   private weatherSpec: WeatherLightingSpec;
   private surfaceFog: THREE.FogExp2;
   private underwaterFog: THREE.FogExp2;
   private elapsedTime = 0;
-  private splashTime = 99;
-  private splashAmp = 0;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -805,6 +829,7 @@ export class Environment {
     this.buildRiverbed();
     this.buildUnderwaterGodRays();
     this.buildUnderwaterParticles();
+    this.buildSurfaceFx();
     this.buildBillThorpeWalkingBridge();
     this.buildFrederictonCathedralAndSkyline();
     this.buildFrederictonLighthouse();
@@ -1189,9 +1214,11 @@ export class Environment {
       uUnderwaterFogColor: { value: new THREE.Color(this.currentSpot.underwaterFogHex) },
       uFogColor: { value: this.weatherSpec.fogColor.clone() },
       uFogDensity: { value: this.weatherSpec.fogDensity },
-      uSplashPos: { value: new THREE.Vector2(0, 16) },
-      uSplashTime: { value: 99.0 },
-      uSplashAmp: { value: 0.0 },
+      uSplashes: { value: this.splashSlots },
+      uFishBoil: { value: this.fishBoilVec },
+      uLineWakePos: { value: new THREE.Vector2(0, 0) },
+      uLineWakeDir: { value: new THREE.Vector2(0, -1) },
+      uLineWakeIntensity: { value: 0.0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -1202,9 +1229,8 @@ export class Environment {
       vertexShader: /* glsl */ `
         uniform float uTime;
         uniform float uCurrentSpeed;
-        uniform vec2 uSplashPos;
-        uniform float uSplashTime;
-        uniform float uSplashAmp;
+        uniform vec4 uSplashes[4];
+        uniform vec4 uFishBoil;
         varying vec3 vWorldPos;
         varying vec3 vNormal;
 
@@ -1216,25 +1242,42 @@ export class Environment {
           return w;
         }
 
+        float surfaceDisturbance(vec2 p, float t) {
+          float d = 0.0;
+          for (int i = 0; i < 4; i++) {
+            vec4 sp = uSplashes[i];
+            if (sp.w > 0.005 && sp.z < 6.0) {
+              float dist = length(p - sp.xy);
+              float front = sp.z * 5.2;
+              float env = exp(-pow(dist - front, 2.0) * 0.42);
+              float trailing = exp(-pow(dist - (front - 1.35), 2.0) * 0.55) * 0.55;
+              float ring = env * sin((dist - front) * 4.5) + trailing * sin((dist - front + 1.35) * 5.2);
+              float decay = exp(-sp.z * 0.92);
+              d += ring * decay * sp.w * 0.15;
+            }
+          }
+          if (uFishBoil.z > 0.01) {
+            float bd = length(p - uFishBoil.xy);
+            float boilMask = exp(-bd * bd / max(0.25, uFishBoil.w * uFishBoil.w * 0.65));
+            float chop = sin(p.x * 6.8 + t * 11.5) * cos(p.y * 7.4 - t * 10.2)
+                       + sin(bd * 9.5 - t * 13.0) * 0.7;
+            d += chop * boilMask * uFishBoil.z * 0.095;
+          }
+          return d;
+        }
+
         void main() {
           vec3 pos = position;
-          float h = wave(pos.xz, uTime);
-
-          // Expanding concentric cast/breach splash ring
-          float dist = length(pos.xz - uSplashPos);
-          float front = uSplashTime * 5.2;
-          float ring = exp(-pow(dist - front, 2.0) * 0.45) * sin((dist - front) * 4.2);
-          float decay = exp(-uSplashTime * 1.05);
-          h += ring * decay * uSplashAmp * 0.14;
+          float h = wave(pos.xz, uTime) + surfaceDisturbance(pos.xz, uTime);
 
           pos.y += h;
           vec4 wp = modelMatrix * vec4(pos, 1.0);
           vWorldPos = wp.xyz;
 
-          // Approximate analytic normal from neighbor samples
-          float eps = 0.4;
-          float hx = wave(pos.xz + vec2(eps, 0.0), uTime) - h;
-          float hz = wave(pos.xz + vec2(0.0, eps), uTime) - h;
+          // Analytic normal including active splashes and fish boils
+          float eps = 0.35;
+          float hx = wave(pos.xz + vec2(eps, 0.0), uTime) + surfaceDisturbance(pos.xz + vec2(eps, 0.0), uTime) - h;
+          float hz = wave(pos.xz + vec2(0.0, eps), uTime) + surfaceDisturbance(pos.xz + vec2(0.0, eps), uTime) - h;
           vNormal = normalize(vec3(-hx / eps, 1.0, -hz / eps));
 
           gl_Position = projectionMatrix * viewMatrix * wp;
@@ -1252,9 +1295,11 @@ export class Environment {
         uniform vec3 uUnderwaterFogColor;
         uniform vec3 uFogColor;
         uniform float uFogDensity;
-        uniform vec2 uSplashPos;
-        uniform float uSplashTime;
-        uniform float uSplashAmp;
+        uniform vec4 uSplashes[4];
+        uniform vec4 uFishBoil;
+        uniform vec2 uLineWakePos;
+        uniform vec2 uLineWakeDir;
+        uniform float uLineWakeIntensity;
         varying vec3 vWorldPos;
         varying vec3 vNormal;
 
@@ -1274,18 +1319,77 @@ export class Environment {
           float r0 = rippleNoise(p * 0.65);
           float rx = rippleNoise((p + vec2(e, 0.0)) * 0.65) - r0;
           float rz = rippleNoise((p + vec2(0.0, e)) * 0.65) - r0;
-          vec3 N = normalize(vNormal + vec3(-rx * 0.55, 0.0, -rz * 0.55));
 
-          // Expanding splash foam ring
-          float sDist = length(p - uSplashPos);
-          float sFront = uSplashTime * 5.2;
-          float splashFoam = exp(-pow(sDist - sFront, 2.0) * 1.9) * exp(-uSplashTime * 1.1) * uSplashAmp;
+          // Multi-splash expanding concentric foam rings
+          float splashFoam = 0.0;
+          float minSplashDist = 40.0;
+          vec2 splashGrad = vec2(0.0);
+          for (int i = 0; i < 4; i++) {
+            vec4 sp = uSplashes[i];
+            if (sp.w > 0.005 && sp.z < 6.0) {
+              vec2 dVec = p - sp.xy;
+              float sDist = length(dVec);
+              minSplashDist = min(minSplashDist, sDist);
+              float sFront = sp.z * 5.2;
+              float sDecay = exp(-sp.z * 0.95) * sp.w;
+              float outerRing = exp(-pow(sDist - sFront, 2.0) * 1.7);
+              float innerRing = exp(-pow(sDist - (sFront - 1.25), 2.0) * 2.3) * 0.65;
+              float centerFoam = exp(-sDist * sDist * 0.85) * exp(-sp.z * 1.85) * 0.95;
+              float ringBreak = 0.68 + 0.32 * sin(r0 * 3.8 + sDist * 4.5);
+              splashFoam += (outerRing + innerRing + centerFoam) * ringBreak * sDecay;
+              if (sDist > 0.05) {
+                splashGrad += (dVec / sDist) * (sDist - sFront) * outerRing * sDecay * 1.8;
+              }
+            }
+          }
+
+          // Turbulent whitewater fish boil (thrashing tail / shallow run)
+          float boilFoam = 0.0;
+          if (uFishBoil.z > 0.01) {
+            vec2 bVec = p - uFishBoil.xy;
+            float bDist2 = length(bVec);
+            float bNorm = bDist2 / max(0.35, uFishBoil.w);
+            float swirl = rippleNoise(p * 1.9 + vec2(uTime * 1.8, -uTime * 1.4));
+            float core = exp(-bNorm * bNorm * 1.55);
+            float collar = exp(-pow(bNorm - 0.92, 2.0) * 7.5) * 0.8;
+            boilFoam = (core * (0.62 + 0.38 * swirl) + collar * (0.55 + 0.45 * abs(swirl))) * uFishBoil.z;
+            if (bDist2 > 0.05) {
+              splashGrad += (bVec / bDist2) * core * swirl * uFishBoil.z * 1.1;
+            }
+          }
+
+          // Crisp fishing-line V-wake arms in the water surface shader
+          float lineWakeFoam = 0.0;
+          if (uLineWakeIntensity > 0.01) {
+            vec2 dir = normalize(uLineWakeDir);
+            vec2 right = vec2(-dir.y, dir.x);
+            vec2 rel = p - uLineWakePos;
+            float along = dot(rel, -dir);
+            if (along > -0.18 && along < 4.2) {
+              float across = abs(dot(rel, right));
+              float armCenter = max(0.0, along) * 0.42 + 0.04;
+              float armWidth = 0.055 + max(0.0, along) * 0.052;
+              float armDist = abs(across - armCenter);
+              float vArm = exp(-pow(armDist / armWidth, 2.0) * 2.2);
+              float innerRipple = exp(-pow(abs(across - armCenter * 0.56) / (armWidth * 0.85), 2.0) * 2.6) * 0.42;
+              float apex = exp(-dot(rel, rel) * 18.0) * 1.25;
+              float fade = smoothstep(-0.18, 0.06, along) * (1.0 - smoothstep(0.5, 4.1, along));
+              float froth = 0.72 + 0.28 * sin(along * 14.0 - uTime * 9.0 + r0 * 2.0);
+              lineWakeFoam = ((vArm + innerRipple) * fade * froth + apex) * uLineWakeIntensity;
+              float sideSign = dot(rel, right) >= 0.0 ? 1.0 : -1.0;
+              splashGrad += right * sideSign * vArm * fade * uLineWakeIntensity * 1.15;
+            }
+          }
+
+          vec3 N = normalize(vNormal + vec3(-rx * 0.55 - splashGrad.x * 0.28, 0.0, -rz * 0.55 - splashGrad.y * 0.28));
 
           // Subtle wake ring around the Lowe 165 Stinger hull
           vec2 boatCoord = vec2(p.x / 3.2, p.y / 1.45);
           float bDist = length(boatCoord);
           float hullFoam = smoothstep(0.92, 1.0, bDist) * (1.0 - smoothstep(1.0, 1.28, bDist));
           hullFoam *= 0.38 + 0.18 * sin(bDist * 22.0 - uTime * 3.4);
+
+          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.88 + hullFoam * 0.18, 0.0, 0.95);
 
           if (gl_FrontFacing) {
             // ABOVE WATER: Fresnel sky reflection + solar glitter path + amber-emerald depth
@@ -1298,23 +1402,23 @@ export class Environment {
             float sunRefl = max(dot(R, normalize(uSunDir)), 0.0);
             skyRefl += uSunColor * pow(sunRefl, 12.0) * 0.38;
 
-            vec3 waterCol = mix(uShallowColor, uDeepColor, clamp(sDist * 0.01 + (1.0 - cosTheta) * 0.5, 0.0, 1.0));
+            vec3 waterCol = mix(uShallowColor, uDeepColor, clamp(minSplashDist * 0.01 + (1.0 - cosTheta) * 0.5, 0.0, 1.0));
             vec3 color = mix(waterCol, skyRefl, fresnel);
 
             // Crisp solar glitter sparkles
             float spec = pow(sunRefl, 160.0) * 1.85 + pow(sunRefl, 32.0) * 0.35;
             color += uSunColor * spec;
 
-            // Subtle shoreline foam near riprap riverbanks & gentle hull water-line ripple
+            // Subtle shoreline foam near riprap riverbanks, splashes, boils, & line V-wake
             float shoreFoam = smoothstep(78.0, 86.0, p.y) + smoothstep(-44.0, -52.0, p.y);
-            color = mix(color, vec3(0.88, 0.93, 0.95), clamp(splashFoam * 0.72 + hullFoam * 0.18 + shoreFoam * 0.24, 0.0, 0.85));
+            color = mix(color, vec3(0.92, 0.96, 0.98), clamp(totalFoam + shoreFoam * 0.24, 0.0, 0.92));
 
             // Atmospheric fog match
             float camDist = length(cameraPosition - vWorldPos);
             float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
             color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-            float alpha = clamp(0.76 + fresnel * 0.2 + splashFoam * 0.25 + hullFoam * 0.05, 0.72, 0.98);
+            float alpha = clamp(0.76 + fresnel * 0.2 + totalFoam * 0.22 + hullFoam * 0.05, 0.72, 0.98);
             gl_FragColor = vec4(color, alpha);
           } else {
             // BELOW WATER: Authentic Snell's Window looking up through the river surface
@@ -1332,7 +1436,7 @@ export class Environment {
             tirColor += vec3(0.18, 0.32, 0.34) * pow(1.0 - cosTheta, 1.8);
 
             vec3 color = mix(tirColor, skyAbove, snellWindow);
-            color += vec3(0.75, 0.92, 0.94) * splashFoam * 0.8;
+            color += vec3(0.78, 0.94, 0.96) * clamp(splashFoam + boilFoam * 0.7 + lineWakeFoam * 0.55, 0.0, 1.0) * 0.85;
 
             // Seamless underwater fog blend matching exact underwater background color
             float camDist = length(cameraPosition - vWorldPos);
@@ -1677,11 +1781,206 @@ export class Environment {
     pos.needsUpdate = true;
   }
 
+  private createSoftRadialTexture(coreAlpha: number, midStop: number, ringBoost = 0): THREE.CanvasTexture {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size * 0.5;
+    const grad = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${coreAlpha})`);
+    grad.addColorStop(midStop, `rgba(240, 249, 255, ${Math.min(1, coreAlpha * 0.68 + ringBoost)})`);
+    grad.addColorStop(0.78, `rgba(220, 240, 250, ${0.22 + ringBoost * 0.5})`);
+    grad.addColorStop(1, 'rgba(210, 235, 248, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private buildSurfaceFx(): void {
+    // Soft radial foam plume texture + crisper sunlit water droplet texture
+    this.surfaceFxTex = this.createSoftRadialTexture(0.72, 0.42, 0.14);
+    this.dropletTex = this.createSoftRadialTexture(0.98, 0.34, 0);
+
+    // 140 ballistic sunlit splash droplets (gravity vy -= 12.2 * dt)
+    const dropletCount = 140;
+    const dPos = new Float32Array(dropletCount * 3);
+    this.dropletVelocities = new Float32Array(dropletCount * 3);
+    this.dropletAges = new Float32Array(dropletCount);
+    this.dropletLifetimes = new Float32Array(dropletCount);
+    for (let i = 0; i < dropletCount; i++) {
+      dPos[i * 3 + 1] = -20; // hidden beneath riverbed until spawned
+      this.dropletAges[i] = 99;
+      this.dropletLifetimes[i] = 0.5;
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    const dMat = new THREE.PointsMaterial({
+      color: '#f4fbff',
+      map: this.dropletTex,
+      size: 0.16,
+      alphaTest: 0.04,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.splashDroplets = new THREE.Points(dGeo, dMat);
+    this.splashDroplets.frustumCulled = false;
+    this.splashDroplets.renderOrder = 10;
+    this.group.add(this.splashDroplets);
+
+    // 24 pooled whitewater foam plume sprites
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.surfaceFxTex,
+        color: '#f0f8fc',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.renderOrder = 9;
+      this.group.add(sprite);
+      this.foamPlumes.push({
+        sprite,
+        age: 99,
+        life: 0.85,
+        startScale: 0.35,
+        endScale: 1.35,
+        vx: 0,
+        vz: 0,
+      });
+    }
+  }
+
+  private spawnSplashDroplets(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    speedMin: number,
+    speedMax: number,
+    spreadXZ = 0.25,
+    upBias = 1.0
+  ): void {
+    const pos = this.splashDroplets.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const total = pos.count;
+    for (let k = 0; k < count; k++) {
+      const i = this.dropletCursor++ % total;
+      const angle = Math.random() * Math.PI * 2;
+      const r = Math.random() * spreadXZ;
+      const spd = speedMin + Math.random() * (speedMax - speedMin);
+      const horiz = spd * (0.35 + Math.random() * 0.52);
+      pos.setXYZ(i, x + Math.cos(angle) * r, y, z + Math.sin(angle) * r);
+      this.dropletVelocities[i * 3] = Math.cos(angle) * horiz + this.currentSpot.currentSpeed * 0.15;
+      this.dropletVelocities[i * 3 + 1] = spd * (0.72 + Math.random() * 0.45) * upBias;
+      this.dropletVelocities[i * 3 + 2] = Math.sin(angle) * horiz;
+      this.dropletAges[i] = 0;
+      this.dropletLifetimes[i] = 0.45 + Math.random() * 0.65;
+    }
+    pos.needsUpdate = true;
+  }
+
+  private spawnFoamPlume(x: number, z: number, amp = 1.0): void {
+    const plume = this.foamPlumes[this.foamPlumeCursor++ % this.foamPlumes.length];
+    const angle = Math.random() * Math.PI * 2;
+    const off = Math.random() * (0.28 + amp * 0.22);
+    plume.sprite.position.set(x + Math.cos(angle) * off, 0.14 + Math.random() * 0.16, z + Math.sin(angle) * off);
+    plume.age = 0;
+    plume.life = 0.65 + Math.random() * 0.4;
+    plume.startScale = 0.35 * (0.75 + amp * 0.25);
+    plume.endScale = (1.15 + Math.random() * 0.35) * Math.max(0.55, amp);
+    plume.vx = Math.cos(angle) * (0.2 + amp * 0.25) + this.currentSpot.currentSpeed * 0.32;
+    plume.vz = Math.sin(angle) * (0.2 + amp * 0.25);
+    plume.sprite.scale.set(plume.startScale, plume.startScale * 0.68, 1);
+    plume.sprite.visible = true;
+  }
+
   public triggerSplash(x: number, z: number, amp = 1.0): void {
-    this.waterUniforms.uSplashPos.value.set(x, z);
-    this.splashTime = 0.0;
-    this.splashAmp = amp;
-    this.spawnBubbles(new THREE.Vector3(x, -0.35, z), Math.round(14 + amp * 10), 0.7);
+    const clampedAmp = Math.max(0.18, Math.min(2.2, amp));
+    const slot = this.splashSlots[this.splashCursor++ % this.splashSlots.length];
+    slot.set(x, z, 0.0, clampedAmp);
+
+    // Ballistic sunlit water droplets erupting upward from the entry/breach
+    const dropletCount = Math.round(18 + clampedAmp * 26);
+    this.spawnSplashDroplets(
+      x,
+      0.08,
+      z,
+      dropletCount,
+      1.8 + clampedAmp * 1.1,
+      3.8 + clampedAmp * 2.8,
+      0.22 + clampedAmp * 0.16,
+      1.0
+    );
+
+    // Expanding soft whitewater foam plumes
+    const plumeCount = Math.round(3 + clampedAmp * 4);
+    for (let i = 0; i < plumeCount; i++) {
+      this.spawnFoamPlume(x, z, clampedAmp);
+    }
+
+    // Matching underwater bubble plume
+    this.spawnBubbles(new THREE.Vector3(x, -0.35, z), Math.round(14 + clampedAmp * 12), 0.75);
+  }
+
+  public triggerSurfaceChurn(x: number, z: number, intensity = 0.6): void {
+    const clamped = Math.max(0, Math.min(1.5, intensity));
+    if (clamped < 0.04) return;
+    this.fishBoilVec.x = x;
+    this.fishBoilVec.y = z;
+    this.fishBoilVec.z = Math.max(this.fishBoilVec.z, clamped);
+    this.fishBoilVec.w = 1.15 + clamped * 0.75;
+
+    // Intermittent spray droplets and small foam boil puffs when fish thrashes near surface
+    if (Math.random() < Math.min(0.85, clamped * 0.9)) {
+      this.spawnSplashDroplets(
+        x,
+        0.05,
+        z,
+        Math.round(2 + clamped * 5),
+        1.1,
+        2.6 + clamped * 1.7,
+        0.48,
+        0.85
+      );
+    }
+    if (Math.random() < Math.min(0.45, clamped * 0.42)) {
+      this.spawnFoamPlume(x, z, 0.52 + clamped * 0.42);
+    }
+  }
+
+  public setLineWake(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    intensity: number
+  ): void {
+    this.waterUniforms.uLineWakePos.value.set(x, z);
+    const len = Math.hypot(dirX, dirZ);
+    if (len > 1e-4) {
+      this.waterUniforms.uLineWakeDir.value.set(dirX / len, dirZ / len);
+    }
+    this.waterUniforms.uLineWakeIntensity.value = Math.max(0, Math.min(1.25, intensity));
+  }
+
+  public spawnTrophyDrips(pos: THREE.Vector3, count = 4): void {
+    this.spawnSplashDroplets(
+      pos.x,
+      pos.y - 0.08,
+      pos.z,
+      count,
+      0.15,
+      0.65,
+      0.42,
+      -0.35
+    );
   }
 
   /**
@@ -2952,12 +3251,23 @@ export class Environment {
 
   public update(dt: number, cameraPos: THREE.Vector3): void {
     this.elapsedTime += dt;
-    this.splashTime += dt;
+
+    // Advance 4-slot splash ring buffer
+    for (let i = 0; i < this.splashSlots.length; i++) {
+      const slot = this.splashSlots[i];
+      if (slot.w > 0.001) {
+        slot.z += dt;
+        if (slot.z > 6.0) slot.w = 0.0;
+      }
+    }
+
+    // Decay turbulent fish boil smoothly
+    if (this.fishBoilVec.z > 0.001) {
+      this.fishBoilVec.z = Math.max(0, this.fishBoilVec.z - dt * 1.45);
+    }
 
     this.skyUniforms.uTime.value = this.elapsedTime;
     this.waterUniforms.uTime.value = this.elapsedTime;
-    this.waterUniforms.uSplashTime.value = this.splashTime;
-    this.waterUniforms.uSplashAmp.value = this.splashAmp;
     this.riverbedUniforms.uTime.value = this.elapsedTime;
     this.weedUniforms.uTime.value = this.elapsedTime;
     this.foliageUniforms.uTime.value = this.elapsedTime;
@@ -3039,11 +3349,62 @@ export class Environment {
       }
     }
     if (moved) bp.needsUpdate = true;
+
+    // Advance ballistic sunlit splash droplets
+    const dp = this.splashDroplets.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let dMoved = false;
+    for (let i = 0; i < dp.count; i++) {
+      if (this.dropletAges[i] < this.dropletLifetimes[i]) {
+        this.dropletAges[i] += dt;
+        const idx = i * 3;
+        this.dropletVelocities[idx + 1] -= 12.2 * dt;
+        const nx = dp.getX(i) + this.dropletVelocities[idx] * dt;
+        const ny = dp.getY(i) + this.dropletVelocities[idx + 1] * dt;
+        const nz = dp.getZ(i) + this.dropletVelocities[idx + 2] * dt;
+        if (this.dropletAges[i] >= this.dropletLifetimes[i] || ny < -0.15) {
+          dp.setY(i, -20);
+          this.dropletAges[i] = 99;
+        } else {
+          dp.setXYZ(i, nx, ny, nz);
+        }
+        dMoved = true;
+      }
+    }
+    if (dMoved) dp.needsUpdate = true;
+
+    // Advance whitewater foam plumes
+    for (let i = 0; i < this.foamPlumes.length; i++) {
+      const p = this.foamPlumes[i];
+      if (!p.sprite.visible) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.sprite.visible = false;
+        (p.sprite.material as THREE.SpriteMaterial).opacity = 0;
+        continue;
+      }
+      const t = p.age / p.life;
+      const easeOut = 1 - Math.pow(1 - t, 2);
+      const scale = p.startScale + (p.endScale - p.startScale) * easeOut;
+      p.sprite.position.x += p.vx * dt;
+      p.sprite.position.z += p.vz * dt;
+      p.sprite.position.y = Math.max(0.06, p.sprite.position.y - dt * 0.14);
+      p.sprite.scale.set(scale, scale * 0.68, 1);
+      (p.sprite.material as THREE.SpriteMaterial).opacity =
+        Math.sin(Math.min(1, t * 4.5) * Math.PI * 0.5) * (1 - t) * 0.72;
+    }
   }
 
   public dispose(): void {
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
+
+    this.splashDroplets.geometry.dispose();
+    (this.splashDroplets.material as THREE.Material).dispose();
+    for (const p of this.foamPlumes) {
+      (p.sprite.material as THREE.SpriteMaterial).dispose();
+    }
+    this.surfaceFxTex.dispose();
+    this.dropletTex.dispose();
 
     const sharedGeos = [
       this.spruceTrunkGeo,

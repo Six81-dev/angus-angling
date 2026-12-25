@@ -54,6 +54,7 @@ export interface FishUpdateCallbacks {
   onFightPhaseChange?: (fish: ActiveFish, phase: FishFightPhase) => void;
   onTailWalk?: (fish: ActiveFish) => void;
   onBubbles?: (pos: THREE.Vector3, count: number, spread: number) => void;
+  onSurfaceChurn?: (x: number, z: number, intensity: number) => void;
 }
 
 interface SpineFinRef {
@@ -218,7 +219,7 @@ const WEIGHT_ALLOMETRY: Record<SpeciesId, { div: number; exp: number; tailFrac: 
   smallmouth: { div: 2750, exp: 3.15, tailFrac: 0.21 },
   muskie: { div: 7400, exp: 3.18, tailFrac: 0.24 },
   'striped-bass': { div: 2700, exp: 3.05, tailFrac: 0.24 },
-  sturgeon: { div: 4200, exp: 3.05, tailFrac: 0.27 },
+  sturgeon: { div: 9300, exp: 3.21, tailFrac: 0.27 },
   pickerel: { div: 4800, exp: 3.10, tailFrac: 0.24 },
   perch: { div: 2200, exp: 3.12, tailFrac: 0.21 },
 };
@@ -2178,6 +2179,11 @@ export class FishSystem {
       ? 1.85 + tension * 1.45 + liftPump - runStrength * 0.55
       : liftPump * 0.6 - runStrength * 0.85;
 
+    if (!fish.breaching && fish.position.y > -1.35) {
+      const churnIntensity = THREE.MathUtils.clamp((1.35 + fish.position.y) / 1.15, 0.25, 1.0);
+      callbacks.onSurfaceChurn?.(fish.position.x, fish.position.z, churnIntensity);
+    }
+
     if (fish.fightPhase === 'breach' || fish.breaching) {
       // Airborne leap / tail-walking bounce!
       fish.breachVy -= 11.4 * dt;
@@ -2205,7 +2211,11 @@ export class FishSystem {
     } else if (fish.fightPhase === 'surface-surge') {
       // Rocket up toward the surface Snell's window before exploding airborne!
       runStrength = baseRun * 1.2;
+      const prevY = fish.position.y;
       fish.position.y = THREE.MathUtils.lerp(fish.position.y, -0.22, Math.min(1, dt * 5.2));
+      if (prevY < -0.35 && fish.position.y >= -0.35) {
+        callbacks.onSplash(fish.position.x, fish.position.z, 0.95);
+      }
       if (Math.random() < dt * 16) {
         callbacks.onBubbles?.(fish.position, 4, 0.35);
       }
@@ -2336,6 +2346,11 @@ export class FishSystem {
         ? Math.sin(fish.stateTimer * 22) * 0.65
         : Math.sin(fish.stateTimer * (fish.fightPhase === 'headshake' ? 14 : 8)) * 0.24
     );
+  }
+
+  public animateTrophyFish(fish: ActiveFish, dt: number): void {
+    fish.swimPhase += dt * 4.2;
+    this.animateBodyUndulation(fish, 0.32, 0.08);
   }
 
   public getSonarEchoes(): SonarEcho[] {

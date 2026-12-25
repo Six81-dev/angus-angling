@@ -646,61 +646,16 @@ export class HUD {
       return `<span class="crown-star ${caught ? 'caught' : ''}" title="Triple Crown: ${title}">★</span>`;
     }).join('');
 
-    const drawerHtml =
-      s.phase === 'landed' && s.currentCatch
-        ? this.renderTrophyModal(s)
-        : this.drawer !== 'none'
-          ? this.renderDrawer(s)
-          : '';
+    const isLanded = s.phase === 'landed' && Boolean(s.currentCatch);
+    const drawerHtml = isLanded
+      ? this.renderTrophyModal(s)
+      : this.drawer !== 'none'
+        ? this.renderDrawer(s)
+        : '';
 
-    this.root.innerHTML = `
-      <!-- Subtle Illustrated Maritime Corner Wrapper -->
-      <div class="gui-frame-corners" aria-hidden="true">
-        <div class="gui-corner tl">${CORNER_SVG}</div>
-        <div class="gui-corner tr">${CORNER_SVG}</div>
-        <div class="gui-corner bl">${CORNER_SVG}</div>
-        <div class="gui-corner br">${CORNER_SVG}</div>
-      </div>
-
-      <!-- Top-Left: Single Integrated Captain & Spot Crest -->
-      <div class="hud-top-left hud-interactive">
-        <div class="maritime-panel captain-crest-wrap">
-          <button id="btn-captain-log" class="captain-medallion-btn" title="Captain Angus's Log (L)" aria-label="Open Angus Livewell">
-            <img src="./textures/angus_caricature.png" alt="Capt. Angus" class="captain-medallion-img" />
-          </button>
-          <button id="btn-spots" class="spot-plate-btn" title="Change River Spot (M)">
-            <span class="spot-name">${spot.name}</span>
-            <span class="spot-meta-row">
-              <span>${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</span>
-              <span>·</span>
-              <span class="crown-stars">${crownStars}</span>
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Top-Right: Single Integrated Brass Utility Strip -->
-      <div class="maritime-panel hud-top-right hud-interactive">
-        <button id="btn-skipper-ask" class="util-btn skipper-util-btn" title="Ask Skipper Josh for a Tip (G)" aria-label="Ask Skipper Josh">
-          <img src="./textures/skipper_josh_caricature.png" alt="" class="util-skipper-icon" />
-          <span>Skipper</span>
-          <span id="skipper-dot" class="skipper-dot"></span>
-        </button>
-        <span class="util-sep"></span>
-        <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
-        <span class="util-sep"></span>
-        <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span></button>
-        <span class="util-sep"></span>
-        <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
-        <span class="util-sep"></span>
-        <button id="btn-mute" class="util-btn" title="Toggle Audio">${s.muted ? 'Mute' : 'SFX'}</button>
-        <button id="btn-help" class="util-btn" title="Controls (H)">?</button>
-      </div>
-
-      <div id="skipper-tip-slot" class="skipper-tip-slot"></div>
-      <div id="callout-stage" class="callout-stage" aria-live="polite"></div>
-      <div id="hud-toast-slot"></div>
-
+    const bottomDocksHtml = isLanded
+      ? ''
+      : `
       <!-- Bottom-Left: Integrated Baitcaster REEL Button Dock + Collapsible Brass Sonar -->
       <div class="left-control-dock hud-interactive">
         <div class="reel-dock">
@@ -773,7 +728,57 @@ export class HUD {
           </div>
           <span class="stick-label">Rod Angle</span>
         </div>
+      </div>`;
+
+    this.root.innerHTML = `
+      <!-- Subtle Illustrated Maritime Corner Wrapper -->
+      <div class="gui-frame-corners" aria-hidden="true">
+        <div class="gui-corner tl">${CORNER_SVG}</div>
+        <div class="gui-corner tr">${CORNER_SVG}</div>
+        <div class="gui-corner bl">${CORNER_SVG}</div>
+        <div class="gui-corner br">${CORNER_SVG}</div>
       </div>
+
+      <!-- Top-Left: Single Integrated Captain & Spot Crest -->
+      <div class="hud-top-left hud-interactive">
+        <div class="maritime-panel captain-crest-wrap">
+          <button id="btn-captain-log" class="captain-medallion-btn" title="Captain Angus's Log (L)" aria-label="Open Angus Livewell">
+            <img src="./textures/angus_caricature.png" alt="Capt. Angus" class="captain-medallion-img" />
+          </button>
+          <button id="btn-spots" class="spot-plate-btn" title="Change River Spot (M)">
+            <span class="spot-name">${spot.name}</span>
+            <span class="spot-meta-row">
+              <span>${spot.depthRangeFt[0]}–${spot.depthRangeFt[1]} ft</span>
+              <span>·</span>
+              <span class="crown-stars">${crownStars}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Top-Right: Single Integrated Brass Utility Strip -->
+      <div class="maritime-panel hud-top-right hud-interactive">
+        <button id="btn-skipper-ask" class="util-btn skipper-util-btn" title="Ask Skipper Josh for a Tip (G)" aria-label="Ask Skipper Josh">
+          <img src="./textures/skipper_josh_caricature.png" alt="" class="util-skipper-icon" />
+          <span>Skipper</span>
+          <span id="skipper-dot" class="skipper-dot"></span>
+        </button>
+        <span class="util-sep"></span>
+        <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
+        <span class="util-sep"></span>
+        <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span></button>
+        <span class="util-sep"></span>
+        <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
+        <span class="util-sep"></span>
+        <button id="btn-mute" class="util-btn" title="Toggle Audio">${s.muted ? 'Mute' : 'SFX'}</button>
+        <button id="btn-help" class="util-btn" title="Controls (H)">?</button>
+      </div>
+
+      <div id="skipper-tip-slot" class="skipper-tip-slot"></div>
+      <div id="callout-stage" class="callout-stage" aria-live="polite"></div>
+      <div id="hud-toast-slot"></div>
+
+      ${bottomDocksHtml}
 
       ${drawerHtml}
     `;
@@ -877,14 +882,16 @@ export class HUD {
     }
 
     // Update Skipper Josh tip card incrementally by tip.id so entrance animation runs cleanly ONCE
+    // Suppress while landed so the gleaming 3D trophy fish stays 100% unobstructed
     const tipSlot = this.root.querySelector('#skipper-tip-slot');
     if (tipSlot) {
-      const hasChoice = Boolean(s.skipperTip && (s.skipperTip.action || s.skipperTip.art === 'handoff'));
+      const effectiveTip = s.phase === 'landed' ? null : s.skipperTip;
+      const hasChoice = Boolean(effectiveTip && (effectiveTip.action || effectiveTip.art === 'handoff'));
       tipSlot.classList.toggle('has-choice', hasChoice);
-      const nextId = s.skipperTip?.id ?? '';
+      const nextId = effectiveTip?.id ?? '';
       if (nextId !== this.lastSkipperTipId) {
         this.lastSkipperTipId = nextId;
-        tipSlot.innerHTML = s.skipperTip ? this.renderSkipperTip(s.skipperTip) : '';
+        tipSlot.innerHTML = effectiveTip ? this.renderSkipperTip(effectiveTip) : '';
       }
     }
 
@@ -1186,29 +1193,36 @@ export class HUD {
   private renderTrophyModal(s: HUDState): string {
     const c = s.currentCatch!;
     return `
-      <div class="drawer-backdrop hud-interactive">
-        <div class="drawer-modal trophy-modal">
-          <img src="./textures/angus_caricature.png" alt="Captain Angus celebrating catch" class="trophy-portrait" />
-          <div class="trophy-eyebrow">${s.newTripleCrownComplete ? 'WOLASTOQ TRIPLE CROWN COMPLETE!' : 'Angus Landed It Boat-Side!'}</div>
-          <div class="trophy-species">${c.speciesName}</div>
-          <div style="font-size:12px;color:var(--parchment-muted);">${c.spotName} · ${c.lureName}</div>
-          <div class="trophy-badges">
-            ${c.isPB ? '<span class="trophy-badge">Personal Best</span>' : ''}
-            ${c.tripleCrown ? '<span class="trophy-badge">★ Triple Crown Species</span>' : ''}
-          </div>
-          <div class="trophy-stats">
-            <div class="trophy-stat">
-              <div class="ribbon-label">Weight</div>
-              <div class="trophy-stat-num">${c.weightLb.toFixed(1)} lb</div>
+      <div class="trophy-showcase-dock">
+        <div class="trophy-spin-hint">⇄ Drag Fish to Inspect 360°</div>
+        <div class="maritime-panel trophy-plaque hud-interactive">
+          <div class="trophy-plaque-head">
+            <img src="./textures/angus_caricature.png" alt="Capt. Angus" class="trophy-portrait-mini" />
+            <div class="trophy-title-col">
+              <div class="trophy-eyebrow">${s.newTripleCrownComplete ? 'WOLASTOQ TRIPLE CROWN COMPLETE!' : 'Landed Boat-Side!'}</div>
+              <div class="trophy-species">${c.speciesName}</div>
+              <div class="trophy-submeta">${c.spotName} · ${c.lureName}</div>
             </div>
-            <div class="trophy-stat">
-              <div class="ribbon-label">Length</div>
-              <div class="trophy-stat-num">${c.lengthIn.toFixed(1)}"</div>
+            <div class="trophy-badges">
+              ${c.isPB ? '<span class="trophy-badge">Personal Best</span>' : ''}
+              ${c.tripleCrown ? '<span class="trophy-badge">★ Triple Crown</span>' : ''}
             </div>
           </div>
-          <div class="trophy-actions">
-            <button id="btn-release" class="btn-secondary">Release</button>
-            <button id="btn-keep" class="btn-launch" style="padding:12px 26px;">Log & Keep</button>
+          <div class="trophy-plaque-foot">
+            <div class="trophy-stats">
+              <div class="trophy-stat">
+                <div class="ribbon-label">Weight</div>
+                <div class="trophy-stat-num">${c.weightLb.toFixed(1)} lb</div>
+              </div>
+              <div class="trophy-stat">
+                <div class="ribbon-label">Length</div>
+                <div class="trophy-stat-num">${c.lengthIn.toFixed(1)}"</div>
+              </div>
+            </div>
+            <div class="trophy-actions">
+              <button id="btn-release" class="btn-secondary">Release</button>
+              <button id="btn-keep" class="btn-launch">Log &amp; Keep</button>
+            </div>
           </div>
         </div>
       </div>

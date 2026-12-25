@@ -131,6 +131,10 @@ export class GameEngine {
   private tripleCrownCaught: SpeciesId[] = [];
   private currentCatch: CatchRecord | null = null;
   private newTripleCrownComplete = false;
+  private trophyYaw = Math.PI * 0.5;
+  private trophyDragging = false;
+  private trophyLastDragX = 0;
+  private trophyDripTimer = 0;
   private toastMessage: string | null = null;
   private toastTimer = 0;
   private actionCallout: ActionCallout | null = null;
@@ -795,11 +799,17 @@ export class GameEngine {
     this.phase = 'landed';
     this.cameraMode = 'trophy';
 
-    // Hold gleaming fish neatly beside the red Lowe gunwale
-    fish.position.set(0.3, 0.85, 2.55);
+    // Stage gleaming fish proud in front of the red Lowe 165 Stinger for 360° showcase inspection
+    this.trophyYaw = Math.PI * 0.5;
+    this.trophyDragging = false;
+    this.trophyDripTimer = 0;
+    fish.position.set(0.0, 1.55, 3.2);
     fish.breaching = false;
     fish.mesh.position.copy(fish.position);
-    fish.mesh.rotation.set(0, Math.PI * 0.42, 0.14);
+    fish.mesh.rotation.set(0, this.trophyYaw, 0.08);
+    this.lureRenderer.setVisible(false);
+    this.env.setLineWake(0, 0, 0, -1, 0);
+    this.env.spawnTrophyDrips(fish.position, 14);
 
     this.skipper.onCatch(record, this.tripleCrownCaught);
     this.sound.playCatchFanfare(spec.tripleCrown || unlockedTriple);
@@ -819,6 +829,7 @@ export class GameEngine {
     this.cameraMode = 'boat';
     this.manualSurfacePeek = false;
     this.lureRenderer.setVisible(false);
+    this.env.setLineWake(0, 0, 0, -1, 0);
     this.aimReticle.visible = true;
     this.skipper.onLineBreak();
     this.showToast(reason, 2.8);
@@ -839,6 +850,12 @@ export class GameEngine {
   }
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.phase === 'landed' && this.trophyDragging) {
+      const dx = e.clientX - this.trophyLastDragX;
+      this.trophyLastDragX = e.clientX;
+      this.trophyYaw += dx * 0.014;
+      return;
+    }
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     this.mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -846,6 +863,11 @@ export class GameEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     this.sound.unlock();
+    if (this.phase === 'landed' && e.button === 0) {
+      this.trophyDragging = true;
+      this.trophyLastDragX = e.clientX;
+      return;
+    }
     if (this.phase === 'title' || this.phase === 'landed') return;
 
     if (e.button === 2) {
@@ -866,6 +888,7 @@ export class GameEngine {
 
   private handlePointerUp = (e: PointerEvent): void => {
     if (e.button !== 0) return;
+    this.trophyDragging = false;
     this.pointerDownLeft = false;
     if (this.phase === 'charging') {
       this.releaseCast();
@@ -1319,12 +1342,40 @@ export class GameEngine {
             this.cameraCtrl.addTrauma(0.16);
           }
         },
+        onSurfaceChurn: (x, z, intensity) => {
+          this.env.triggerSurfaceChurn(x, z, intensity);
+        },
       },
     });
     this.followingCount = aiStats.followingCount;
     this.followingSpecies = aiStats.followingSpecies;
     this.curiousCount = aiStats.curiousCount;
     this.currentFightPhase = aiStats.hookedFightPhase;
+
+    // Living 360° trophy showcase turntable with glistening drips
+    if (this.phase === 'landed' && this.hookedFish) {
+      if (!this.trophyDragging) {
+        this.trophyYaw += rawDt * 0.42;
+      }
+      const boatY = this.boat.hullGroup.position.y;
+      this.hookedFish.position.set(
+        0.0,
+        1.55 + boatY * 0.55 + Math.sin(this.elapsedTime * 1.4) * 0.035,
+        3.2
+      );
+      this.hookedFish.mesh.position.copy(this.hookedFish.position);
+      this.hookedFish.mesh.rotation.set(
+        Math.sin(this.elapsedTime * 1.1) * 0.03,
+        this.trophyYaw,
+        0.08 + Math.cos(this.elapsedTime * 0.9) * 0.025
+      );
+      this.fishSystem.animateTrophyFish(this.hookedFish, rawDt);
+      this.trophyDripTimer += rawDt;
+      if (this.trophyDripTimer >= 0.2) {
+        this.trophyDripTimer = 0;
+        this.env.spawnTrophyDrips(this.hookedFish.position, 2);
+      }
+    }
 
     // Tick Skipper Josh live advisor coaching
     if (this.phase !== 'title') {
@@ -1361,6 +1412,7 @@ export class GameEngine {
       twitchImpulse: this.twitchImpulse,
       isSubmerged: this.lurePos.y < -0.05,
       rodTip,
+      currentSpeed: SPOTS[this.spotId].currentSpeed,
       lineTightness:
         this.phase === 'fighting'
           ? Math.max(0.6, this.tension)
@@ -1368,6 +1420,14 @@ export class GameEngine {
             ? 0.92
             : 0.35,
     });
+
+    // Sync fishing-line V-wake state into the GLSL river surface shader
+    const wake = this.lureRenderer.lineWakeState;
+    if (wake.active && this.phase !== 'landed' && this.phase !== 'title') {
+      this.env.setLineWake(wake.x, wake.z, wake.dirX, wake.dirZ, wake.intensity);
+    } else {
+      this.env.setLineWake(0, 0, 0, -1, 0);
+    }
 
     // Update camera on real-time rawDt so tracking stays razor-sharp even in slow-motion!
     const camAimX = this.rodStickActive ? this.rodStickX : this.mouseNdc.x;
@@ -1389,6 +1449,9 @@ export class GameEngine {
       isStrike: this.phase === 'strike',
       fishPos: this.hookedFish ? this.hookedFish.position : null,
       fishBodyLen: this.hookedFish ? this.hookedFish.bodyLen : undefined,
+      fishStamina: this.hookedFish
+        ? this.hookedFish.stamina / Math.max(1, this.hookedFish.maxStamina)
+        : 1.0,
       fishBreaching: this.hookedFish ? this.hookedFish.breaching : false,
       fishFightPhase: this.currentFightPhase,
       tension: this.tension,
