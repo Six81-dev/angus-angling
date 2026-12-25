@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   CameraMode,
   CatchRecord,
@@ -28,6 +32,8 @@ export class GameEngine {
   private readonly onUnderwaterTransition: (submerged: boolean) => void;
 
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
   private readonly scene: THREE.Scene;
   private readonly cameraCtrl: CameraController;
   private readonly env: Environment;
@@ -124,6 +130,18 @@ export class GameEngine {
     this.cameraCtrl = new CameraController(
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight)
     );
+
+    // Subtle AAA post-processing bloom for sun glitter on river, metallic Lowe clearcoat, and spinner flash
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.cameraCtrl.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)),
+      0.24,
+      0.38,
+      0.86
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     this.env = new Environment(this.scene, this.renderer);
     this.env.applySpot(this.spotId);
@@ -600,6 +618,8 @@ export class GameEngine {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.resolution.set(w, h);
     this.cameraCtrl.resize(w / h);
   };
 
@@ -884,7 +904,7 @@ export class GameEngine {
       this.boat.updateLowranceDisplay(boatDepthFt);
     }
 
-    this.renderer.render(this.scene, this.cameraCtrl.camera);
+    this.composer.render();
 
     // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
     if (nowMs - this.lastHudEmit > 50) {
@@ -1007,6 +1027,7 @@ export class GameEngine {
     window.removeEventListener('resize', this.handleResize);
     this.sound.dispose();
     this.env.dispose();
+    this.composer.dispose();
     this.renderer.dispose();
   }
 }

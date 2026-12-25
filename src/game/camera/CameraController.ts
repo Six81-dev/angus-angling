@@ -17,7 +17,7 @@ export class CameraController {
   private wasUnderwater = false;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(56, aspect, 0.08, 420);
+    this.camera = new THREE.PerspectiveCamera(56, aspect, 0.12, 440);
     this.camera.position.copy(this.smoothPos);
     this.camera.lookAt(this.currentLook);
   }
@@ -55,16 +55,16 @@ export class CameraController {
       this.desiredLook.set(0, 0.65, 2.8);
       lerpRate = 2.4;
     } else if (mode === 'boat') {
-      // First-person bow casting deck perspective clearly framing red Lowe bow, trolling motor, Lowrance & rod
+      // First-person bow casting deck framing red Lowe bow, elevated Lowrance HDS-9, trolling motor & Fuji-guided rod
       this.desiredPos.set(
-        0.06 + aimX * 0.24,
-        2.38 + boatY + aimY * 0.08,
-        -0.42
+        0.04 + aimX * 0.24,
+        2.36 + boatY + aimY * 0.08,
+        -0.55
       );
       this.desiredLook.set(
         aimX * 13.5,
-        -1.65 - aimY * 3.4,
-        14.2
+        -1.35 - aimY * 3.2,
+        14.6
       );
       lerpRate = 5.5;
     } else if (mode === 'castFlight') {
@@ -80,7 +80,7 @@ export class CameraController {
       // SIGNATURE MECHANIC: Cinematic 3/4 front-side hero tracking angle below the surface!
       // Shows BOTH the lure's vivid wobble/flash/kick AND any stalking fish right behind it.
       const orbitAngle = aimX * 1.15;
-      const camDist = 2.45;
+      const camDist = 2.4;
       const boatSideDir = new THREE.Vector3(0, 0, 2.2).sub(lurePos);
       boatSideDir.y = 0;
       if (boatSideDir.lengthSq() < 0.01) boatSideDir.set(0, 0, -1);
@@ -110,24 +110,26 @@ export class CameraController {
       );
       lerpRate = 5.2;
     } else if (mode === 'fight' && fishPos) {
-      if (fishBreaching || fishPos.z < 5.6) {
+      if (fishBreaching || fishPos.z < 5.8) {
         // Lift above surface seamlessly to watch the fish leap or come boat-side!
         this.desiredPos.set(
-          fishPos.x * 0.32 + 1.8,
-          2.25 + boatY,
-          Math.max(0.8, fishPos.z - 5.2)
+          fishPos.x * 0.32 + 2.1,
+          2.3 + boatY,
+          Math.max(0.8, fishPos.z - 5.4)
         );
         this.desiredLook.copy(fishPos);
         lerpRate = 6.2;
       } else {
-        // Thrilling underwater fight tracking cam!
-        const offsetX = fishPos.x > 0 ? -2.9 : 2.9;
-        const bottomAtCam = getRiverbedHeight(fishPos.x + offsetX, fishPos.z - 2.2, spotId);
-        const targetY = THREE.MathUtils.clamp(fishPos.y + 0.25, bottomAtCam + 0.6, -0.75);
+        // Thrilling underwater fight tracking cam with safe minimum offset (>= 3.2m) to avoid near-plane slicing
+        const sideSign = fishPos.x > 0 ? -1 : 1;
+        const offsetX = sideSign * 3.35;
+        const offsetZ = -2.85;
+        const bottomAtCam = getRiverbedHeight(fishPos.x + offsetX, fishPos.z + offsetZ, spotId);
+        const targetY = THREE.MathUtils.clamp(fishPos.y + 0.25, bottomAtCam + 0.65, -0.78);
         this.desiredPos.set(
           fishPos.x + offsetX,
           targetY,
-          Math.max(3.4, fishPos.z - 2.6)
+          Math.max(3.6, fishPos.z + offsetZ)
         );
         this.desiredLook.copy(fishPos);
         lerpRate = 5.6;

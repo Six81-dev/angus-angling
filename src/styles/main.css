@@ -865,22 +865,110 @@ body,
   color: #f4f8fa;
 }
 
+@media (max-width: 1180px) {
+  .sonar-widget {
+    width: 186px;
+    left: 14px;
+    bottom: 14px;
+  }
+  .hud-bottom-right {
+    right: 14px;
+    bottom: 14px;
+  }
+  .hud-center-bottom {
+    bottom: 14px;
+    min-width: 240px;
+  }
+  .fight-bar-wrap {
+    width: 310px;
+    padding: 10px 14px;
+  }
+  .context-hint {
+    max-width: 340px;
+    text-align: center;
+    font-size: 9px;
+    padding: 4px 10px;
+  }
+  .active-lure-pill {
+    padding: 7px 11px;
+  }
+  .hud-chip-btn {
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 960px) {
+  .sonar-widget {
+    display: none;
+  }
+  .hud-center-bottom {
+    left: 14px;
+    transform: none;
+    bottom: 14px;
+    align-items: flex-start;
+  }
+  .context-hint {
+    display: none;
+  }
+}
+
 @media (max-width: 820px) {
   .title-overlay {
     padding: 28px 24px;
   }
-  .sonar-widget {
-    display: none;
+  .hud-top-left {
+    top: 10px;
+    left: 10px;
+    max-width: 52vw;
   }
-  .hud-top-left,
-  .hud-top-right,
-  .hud-bottom-right {
-    top: 12px;
-    left: 12px;
-    right: 12px;
+  .spot-card {
+    min-width: 0;
+    padding: 7px 10px;
+  }
+  .spot-name {
+    font-size: 12px;
+  }
+  .crown-strip {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 8px;
+    font-size: 9px;
+  }
+  .hud-top-right {
+    top: 10px;
+    right: 10px;
+    left: auto;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 44vw;
   }
   .hud-bottom-right {
     top: auto;
-    bottom: 12px;
+    right: 10px;
+    bottom: 10px;
+    left: auto;
+    max-width: 46vw;
+  }
+  .hud-center-bottom {
+    left: 10px;
+    bottom: 10px;
+    max-width: 50vw;
+    min-width: 0;
+  }
+  .fight-bar-wrap,
+  .power-bar-wrap {
+    width: 100%;
+    min-width: 220px;
+    padding: 8px 11px;
+  }
+  .telemetry-box {
+    padding: 7px 10px;
+    gap: 10px;
+  }
+  .metric-value {
+    font-size: 13px;
   }
 }
+
