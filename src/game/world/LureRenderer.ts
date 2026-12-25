@@ -894,7 +894,7 @@ export class LureRenderer {
     g.add(h2);
 
     this.crankHooks = [h1, h2];
-    g.scale.setScalar(1.35);
+    g.scale.setScalar(0.9);
     return g;
   }
 
@@ -1188,7 +1188,7 @@ export class LureRenderer {
     h.rotation.x = -0.35;
     g.add(h);
 
-    g.scale.setScalar(1.35);
+    g.scale.setScalar(0.9);
     return g;
   }
 
@@ -1323,7 +1323,7 @@ export class LureRenderer {
       this.jerkHooks.push(hk);
     });
 
-    g.scale.setScalar(1.35);
+    g.scale.setScalar(0.9);
     return g;
   }
 
@@ -1526,7 +1526,7 @@ export class LureRenderer {
     seg2.add(seg3);
 
     this.swimbaitSegments = [seg0, seg1, seg2, seg3];
-    g.scale.setScalar(1.35);
+    g.scale.setScalar(0.9);
     return g;
   }
 
@@ -1727,7 +1727,7 @@ export class LureRenderer {
       parent = segGroup;
     }
 
-    g.scale.setScalar(1.38);
+    g.scale.setScalar(0.9);
     return g;
   }
 

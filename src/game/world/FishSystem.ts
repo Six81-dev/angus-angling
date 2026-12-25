@@ -7,7 +7,6 @@ import {
   SpotConfig,
 } from '../types';
 import { SPECIES } from '../data/species';
-import { LURES } from '../data/lures';
 import { getFishFinCutout, getFishPBR } from '../utils/AssetTextures';
 import { getRiverbedHeight } from './Environment';
 
@@ -35,12 +34,14 @@ export interface ActiveFish {
   breaching: boolean;
   breachVy: number;
   runDir: number;
+  bodyLen: number;
 }
 
 export interface FishUpdateCallbacks {
   onStrike: (fish: ActiveFish) => void;
   onBreach: (fish: ActiveFish) => void;
   onSplash: (x: number, z: number, amp: number) => void;
+  onFollowTurnAway?: (fish: ActiveFish) => void;
 }
 
 interface SpineFinRef {
@@ -196,6 +197,20 @@ const GILL_CENTER_S: Record<SpeciesId, number> = {
   perch: 0.26,
 };
 
+/**
+ * Biologically accurate length-weight allometry W = (L^exp / div) * conditionFactor
+ * calibrated to real New Brunswick / Saint John River fish populations, plus tailFrac
+ * converting total length (snout to tail tip) cleanly into lofted bodyLen.
+ */
+const WEIGHT_ALLOMETRY: Record<SpeciesId, { div: number; exp: number; tailFrac: number }> = {
+  smallmouth: { div: 2750, exp: 3.15, tailFrac: 0.21 },
+  muskie: { div: 7400, exp: 3.18, tailFrac: 0.24 },
+  'striped-bass': { div: 2700, exp: 3.05, tailFrac: 0.24 },
+  sturgeon: { div: 4200, exp: 3.05, tailFrac: 0.27 },
+  pickerel: { div: 4800, exp: 3.10, tailFrac: 0.24 },
+  perch: { div: 2200, exp: 3.12, tailFrac: 0.21 },
+};
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -213,126 +228,130 @@ function sampleSpeciesProfile(speciesId: SpeciesId, s: number): BodySample {
   let centerY = 0;
 
   if (speciesId === 'smallmouth') {
-    // Deep muscular bronzeback shoulders, slightly arched dorsal crest, sturdy peduncle
+    // Deep muscular bronzeback shoulders, arched dorsal crest, thick football torso & sturdy peduncle
     if (s < 0.36) {
       const t = s / 0.36;
-      const arch = Math.pow(t, 0.52);
-      topY = 0.08 + arch * 0.98;
-      botY = -0.1 - Math.pow(t, 0.58) * 0.94;
-      halfW = 0.16 + Math.pow(t, 0.48) * 0.92;
+      const arch = Math.pow(t, 0.48);
+      topY = 0.09 + arch * 1.02;
+      botY = -0.11 - Math.pow(t, 0.52) * 1.04;
+      halfW = 0.18 + Math.pow(t, 0.45) * 0.98;
       centerY = (1 - t) * -0.05;
     } else {
       const t = (s - 0.36) / 0.64;
-      const taper = Math.pow(1 - t, 0.72);
+      const taper = Math.pow(1 - t, 0.64);
       const peduncle = smoothstep(0.68, 1.0, s);
-      topY = 0.26 + taper * 0.8 - peduncle * 0.02;
-      botY = -0.25 - Math.pow(1 - t, 0.68) * 0.79;
-      halfW = 0.2 + Math.pow(1 - t, 0.78) * 0.88;
+      topY = 0.31 + taper * 0.8 - peduncle * 0.02;
+      botY = -0.3 - Math.pow(1 - t, 0.62) * 0.85;
+      halfW = 0.28 + Math.pow(1 - t, 0.66) * 0.92;
     }
-    // Subtle shoulder fullness
-    const shoulder = Math.exp(-Math.pow((s - 0.34) / 0.16, 2));
-    halfW += shoulder * 0.1;
+    const shoulder = Math.exp(-Math.pow((s - 0.38) / 0.2, 2));
+    halfW += shoulder * 0.14;
+    botY -= shoulder * 0.06;
   } else if (speciesId === 'muskie') {
-    // Elongated cylindrical Esox torpedo with dramatic flattened duckbill snout
+    // Broad-shouldered muscular Esox torpedo with dramatic flattened duckbill snout
     if (s < 0.21) {
       const t = s / 0.21;
-      const billCurve = Math.pow(t, 0.45);
-      topY = 0.06 + billCurve * 0.48 + smoothstep(0.11, 0.21, s) * 0.24;
-      botY = -0.05 - Math.pow(t, 0.55) * 0.48 - smoothstep(0.1, 0.21, s) * 0.16;
-      // Wide flattened duckbill flare
-      halfW = 0.2 + Math.pow(t, 0.36) * 0.72;
+      const billCurve = Math.pow(t, 0.44);
+      topY = 0.07 + billCurve * 0.5 + smoothstep(0.11, 0.21, s) * 0.28;
+      botY = -0.06 - Math.pow(t, 0.52) * 0.52 - smoothstep(0.1, 0.21, s) * 0.22;
+      halfW = 0.22 + Math.pow(t, 0.34) * 0.78;
       centerY = (1 - t) * -0.04;
     } else if (s < 0.68) {
       const t = (s - 0.21) / 0.47;
-      const barrel = Math.sin(t * Math.PI * 0.82);
-      topY = 0.78 + barrel * 0.22;
-      botY = -0.69 - barrel * 0.24;
-      halfW = 0.92 + barrel * 0.16;
+      const barrel = Math.sin(t * Math.PI * 0.84);
+      topY = 0.85 + barrel * 0.24;
+      botY = -0.8 - barrel * 0.3;
+      halfW = 1.0 + barrel * 0.22;
     } else {
       const t = (s - 0.68) / 0.32;
-      const fade = Math.pow(1 - t, 0.78);
-      topY = 0.28 + fade * 0.66;
-      botY = -0.26 - fade * 0.64;
-      halfW = 0.24 + Math.pow(1 - t, 0.82) * 0.76;
+      const fade = Math.pow(1 - t, 0.66);
+      topY = 0.34 + fade * 0.7;
+      botY = -0.32 - fade * 0.7;
+      halfW = 0.32 + Math.pow(1 - t, 0.68) * 0.82;
     }
   } else if (speciesId === 'pickerel') {
-    // Slender emerald ambush silhouette with sharp duckbill jaw
+    // Muscular emerald ambush silhouette with sharp duckbill jaw and solid flank
     if (s < 0.2) {
       const t = s / 0.2;
-      topY = 0.05 + Math.pow(t, 0.46) * 0.46 + smoothstep(0.11, 0.2, s) * 0.26;
-      botY = -0.05 - Math.pow(t, 0.56) * 0.46 - smoothstep(0.1, 0.2, s) * 0.18;
-      halfW = 0.18 + Math.pow(t, 0.38) * 0.7;
+      topY = 0.06 + Math.pow(t, 0.44) * 0.48 + smoothstep(0.11, 0.2, s) * 0.28;
+      botY = -0.06 - Math.pow(t, 0.52) * 0.5 - smoothstep(0.1, 0.2, s) * 0.22;
+      halfW = 0.2 + Math.pow(t, 0.36) * 0.76;
       centerY = (1 - t) * -0.04;
     } else if (s < 0.68) {
       const t = (s - 0.2) / 0.48;
-      const barrel = Math.sin(t * Math.PI * 0.84);
-      topY = 0.77 + barrel * 0.2;
-      botY = -0.69 - barrel * 0.22;
-      halfW = 0.88 + barrel * 0.14;
+      const barrel = Math.sin(t * Math.PI * 0.85);
+      topY = 0.82 + barrel * 0.22;
+      botY = -0.78 - barrel * 0.27;
+      halfW = 0.96 + barrel * 0.2;
     } else {
       const t = (s - 0.68) / 0.32;
-      const fade = Math.pow(1 - t, 0.78);
-      topY = 0.26 + fade * 0.64;
-      botY = -0.25 - fade * 0.62;
-      halfW = 0.22 + Math.pow(1 - t, 0.82) * 0.74;
+      const fade = Math.pow(1 - t, 0.66);
+      topY = 0.31 + fade * 0.68;
+      botY = -0.3 - fade * 0.66;
+      halfW = 0.29 + Math.pow(1 - t, 0.68) * 0.8;
     }
   } else if (speciesId === 'striped-bass') {
-    // Streamlined athletic chrome-torpedo with prominent forehead slope
+    // Powerful thick-shouldered chrome torpedo built for Fundy tidal current
     if (s < 0.34) {
       const t = s / 0.34;
       const forehead = smoothstep(0.0, 0.28, s);
-      topY = 0.08 + Math.pow(t, 0.48) * 0.78 + forehead * 0.16;
-      botY = -0.09 - Math.pow(t, 0.58) * 0.88;
-      halfW = 0.14 + Math.pow(t, 0.5) * 0.9;
+      topY = 0.09 + Math.pow(t, 0.45) * 0.82 + forehead * 0.18;
+      botY = -0.1 - Math.pow(t, 0.52) * 0.96;
+      halfW = 0.16 + Math.pow(t, 0.46) * 0.98;
       centerY = (1 - t) * -0.06;
     } else {
       const t = (s - 0.34) / 0.66;
-      const curve = Math.pow(1 - t, 0.74);
-      topY = 0.22 + curve * 0.8;
-      botY = -0.21 - Math.pow(1 - t, 0.7) * 0.76;
-      halfW = 0.19 + Math.pow(1 - t, 0.82) * 0.85;
+      const curve = Math.pow(1 - t, 0.66);
+      topY = 0.27 + curve * 0.82;
+      botY = -0.26 - Math.pow(1 - t, 0.64) * 0.84;
+      halfW = 0.26 + Math.pow(1 - t, 0.68) * 0.92;
     }
+    const bellyFull = Math.exp(-Math.pow((s - 0.42) / 0.22, 2));
+    botY -= bellyFull * 0.07;
+    halfW += bellyFull * 0.1;
   } else if (speciesId === 'sturgeon') {
-    // Shovel rostrum snout, armored pentagonal torso, flat underside, upturned tail shaft
+    // Shovel rostrum snout, stout armored pentagonal torso, flat underside, upturned tail shaft
     if (s < 0.18) {
       const t = s / 0.18;
-      // Flattened broad shovel rostrum
-      topY = 0.06 + Math.pow(t, 0.62) * 0.52;
-      botY = -0.05 - Math.pow(t, 0.8) * 0.38;
-      halfW = 0.2 + Math.pow(t, 0.4) * 0.68;
+      topY = 0.07 + Math.pow(t, 0.58) * 0.55;
+      botY = -0.06 - Math.pow(t, 0.72) * 0.42;
+      halfW = 0.22 + Math.pow(t, 0.38) * 0.76;
       centerY = -0.08 + smoothstep(0.1, 0.18, s) * 0.05;
     } else if (s < 0.42) {
       const t = (s - 0.18) / 0.24;
       const rise = smoothstep(0, 1, t);
-      topY = 0.58 + rise * 0.52;
-      botY = -0.43 - rise * 0.26;
-      halfW = 0.88 + rise * 0.24;
+      topY = 0.62 + rise * 0.54;
+      botY = -0.48 - rise * 0.32;
+      halfW = 0.98 + rise * 0.28;
       centerY = -0.03 * (1 - rise);
     } else {
       const t = (s - 0.42) / 0.58;
-      const armor = Math.pow(1 - t, 0.75);
-      topY = 0.2 + armor * 0.9;
-      botY = -0.14 - Math.pow(1 - t, 0.82) * 0.55;
-      halfW = 0.18 + Math.pow(1 - t, 0.8) * 0.94;
+      const armor = Math.pow(1 - t, 0.65);
+      topY = 0.25 + armor * 0.91;
+      botY = -0.18 - Math.pow(1 - t, 0.68) * 0.62;
+      halfW = 0.24 + Math.pow(1 - t, 0.68) * 1.02;
       // Subtle upward heterocercal sweep along the caudal shaft
       centerY = smoothstep(0.76, 1.0, s) * 0.34;
     }
   } else {
-    // Yellow Perch: high-backed humped panfish profile
+    // Yellow Perch: plump high-backed humped panfish profile
     if (s < 0.32) {
       const t = s / 0.32;
       const hump = smoothstep(0.08, 0.32, s);
-      topY = 0.08 + Math.pow(t, 0.5) * 0.82 + hump * 0.26;
-      botY = -0.09 - Math.pow(t, 0.58) * 0.83;
-      halfW = 0.14 + Math.pow(t, 0.52) * 0.88;
+      topY = 0.09 + Math.pow(t, 0.48) * 0.85 + hump * 0.28;
+      botY = -0.1 - Math.pow(t, 0.54) * 0.92;
+      halfW = 0.16 + Math.pow(t, 0.48) * 0.96;
       centerY = (1 - t) * -0.06;
     } else {
       const t = (s - 0.32) / 0.68;
-      const back = Math.pow(1 - t, 0.66);
-      topY = 0.24 + back * 0.92;
-      botY = -0.22 - Math.pow(1 - t, 0.74) * 0.7;
-      halfW = 0.18 + Math.pow(1 - t, 0.84) * 0.84;
+      const back = Math.pow(1 - t, 0.62);
+      topY = 0.28 + back * 0.94;
+      botY = -0.26 - Math.pow(1 - t, 0.64) * 0.78;
+      halfW = 0.25 + Math.pow(1 - t, 0.68) * 0.92;
     }
+    const belly = Math.exp(-Math.pow((s - 0.4) / 0.2, 2));
+    halfW += belly * 0.1;
+    botY -= belly * 0.06;
   }
 
   return {
@@ -1081,7 +1100,7 @@ export class FishSystem {
     return 'smallmouth';
   }
 
-  private buildFishMesh(speciesId: SpeciesId, lengthScaleFactor: number): {
+  private buildFishMesh(speciesId: SpeciesId, bodyLen: number, girthScale: number): {
     root: THREE.Group;
     bodyMesh: THREE.Mesh;
     basePositions: Float32Array;
@@ -1090,10 +1109,10 @@ export class FishSystem {
   } {
     const spec = SPECIES[speciesId];
     const tuning = SKIN_TUNING[speciesId];
-    const { lengthScale, heightRatio, widthRatio, tailFork } = spec.bodyAspect;
-    const len = lengthScale * lengthScaleFactor;
-    const height = len * heightRatio;
-    const width = len * widthRatio;
+    const { heightRatio, widthRatio, tailFork } = spec.bodyAspect;
+    const len = bodyLen;
+    const height = len * heightRatio * girthScale;
+    const width = len * widthRatio * girthScale;
 
     const root = new THREE.Group();
     const { map, normalMap } = getFishPBR(speciesId);
@@ -1181,6 +1200,7 @@ export class FishSystem {
       color: '#ffffff',
       transparent: true,
       opacity: 0.26,
+      depthWrite: false,
       roughness: 0.04,
       metalness: 0.0,
       clearcoat: 1.0,
@@ -1227,11 +1247,10 @@ export class FishSystem {
     const finMat = new THREE.MeshPhysicalMaterial({
       map: finTex,
       color: finColor,
-      alphaTest: 0.18,
-      transparent: true,
-      opacity: tuning.finOpacity,
+      alphaTest: 0.32,
+      transparent: false,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      depthWrite: true,
       roughness: 0.34,
       metalness: 0.08,
       clearcoat: 0.68,
@@ -1556,17 +1575,28 @@ export class FishSystem {
 
   private spawnFish(speciesId: SpeciesId, slotIndex: number): ActiveFish {
     const spec = SPECIES[speciesId];
-    // Slightly favor nice quality fish with occasional trophy giants
-    const sizeRoll = Math.pow(Math.random(), 0.78);
-    const weightLb = Number(
-      (spec.minWeightLb + sizeRoll * (spec.maxWeightLb - spec.minWeightLb)).toFixed(1)
-    );
+    const allo = WEIGHT_ALLOMETRY[speciesId];
+    // Realistic distribution: healthy slot-size fish common, true trophies excitingly rarer
+    const sizeRoll = Math.pow(Math.random(), 1.18);
+    const conditionFactor = 0.92 + Math.random() * 0.18;
     const lengthIn = Number(
       (spec.minLengthIn + sizeRoll * (spec.maxLengthIn - spec.minLengthIn)).toFixed(1)
     );
-    const sizeScale = 0.8 + sizeRoll * 0.48;
+    const rawWeight = (Math.pow(lengthIn, allo.exp) / allo.div) * conditionFactor;
+    const weightLb = Number(
+      THREE.MathUtils.clamp(rawWeight, spec.minWeightLb, spec.maxWeightLb).toFixed(1)
+    );
 
-    const { root, bodyMesh, basePositions, tailGroup, rig } = this.buildFishMesh(speciesId, sizeScale);
+    // Single consistent physical scale across all species (1.25x hero readability vs. lures & river)
+    const totalLengthM = lengthIn * 0.0254 * 1.25;
+    const bodyLen = totalLengthM / (1 + allo.tailFrac);
+    const girthScale = conditionFactor * (0.94 + sizeRoll * 0.16);
+
+    const { root, bodyMesh, basePositions, tailGroup, rig } = this.buildFishMesh(
+      speciesId,
+      bodyLen,
+      girthScale
+    );
 
     // Spread patrolling fish across the castable river arc in front of the boat
     const spreadX = (Math.random() - 0.5) * 32;
@@ -1615,6 +1645,7 @@ export class FishSystem {
       breaching: false,
       breachVy: 0,
       runDir: Math.random() > 0.5 ? 1 : -1,
+      bodyLen,
     };
   }
 
@@ -1743,6 +1774,9 @@ export class FishSystem {
     lureActive: boolean;
     retrieveSpeed: number;
     twitchImpulse: number;
+    presentationScore: number;
+    presentationTrigger: number;
+    canStrike: boolean;
     hookedFish: ActiveFish | null;
     tension: number;
     rodSidePull: number;
@@ -1754,8 +1788,18 @@ export class FishSystem {
     followingSpecies: string | null;
     curiousCount: number;
   } {
-    const { dt, lurePos, lureId, lureActive, retrieveSpeed, twitchImpulse, hookedFish, callbacks } = params;
-    const lureSpec = LURES[lureId];
+    const {
+      dt,
+      lurePos,
+      lureId,
+      lureActive,
+      retrieveSpeed,
+      presentationScore,
+      presentationTrigger,
+      canStrike,
+      hookedFish,
+      callbacks,
+    } = params;
     let followingCount = 0;
     let followingSpecies: string | null = null;
     let curiousCount = 0;
@@ -1802,47 +1846,63 @@ export class FishSystem {
       } else if (lureActive && lurePos && !hookedFish) {
         const dist = fish.position.distanceTo(lurePos);
         const affinity = spec.preferredLures[lureId];
-        const attractRange = 13.5 * affinity;
+        const attractRange = 8.2 * affinity;
+        const depthMatch = THREE.MathUtils.clamp(
+          1 - Math.abs(fish.position.y - lurePos.y) / 3.8,
+          0.15,
+          1.0
+        );
 
         if (fish.state === 'patrol') {
-          if (dist < attractRange && !hasActiveFollower) {
-            const speedFit =
-              retrieveSpeed >= lureSpec.optimalRetrieveSpeed[0] - 0.15 &&
-              retrieveSpeed <= lureSpec.optimalRetrieveSpeed[1] + 0.2
-                ? 1.45
-                : 0.9;
-            const stimulus =
-              affinity *
-              speedFit *
-              (0.6 + retrieveSpeed * 0.65 + twitchImpulse * 0.95) *
-              spec.aggression;
-            fish.interest += stimulus * dt * 1.35;
-            if (fish.interest > 0.55) {
-              fish.state = 'curious';
-              fish.stateTimer = 0;
+          if (dist < attractRange && !hasActiveFollower && canStrike) {
+            if (presentationScore < 0.22) {
+              // Fish ignore dead-sticked or poorly worked lures
+              fish.interest = Math.max(0, fish.interest - dt * 0.35);
+            } else {
+              const distFalloff = 1 - Math.min(1, dist / Math.max(1, attractRange)) * 0.45;
+              const stimulus =
+                affinity *
+                depthMatch *
+                distFalloff *
+                (0.25 + presentationScore * 0.85 + presentationTrigger * 0.75) *
+                spec.aggression;
+              fish.interest += stimulus * dt * 0.62;
+              if (fish.interest > 0.85) {
+                fish.state = 'curious';
+                fish.stateTimer = 0;
+              }
             }
           } else {
-            fish.interest = Math.max(0, fish.interest - dt * 0.25);
+            fish.interest = Math.max(0, fish.interest - dt * 0.3);
           }
           this.stepPatrol(fish, dt, spec.speedMs * 0.48, minY, maxY);
         } else if (fish.state === 'curious') {
           curiousCount++;
-          // Turn and swim smoothly toward the moving lure
+          // Turn and swim smoothly toward the moving lure while checking presentation cadence
           this.tempVec.copy(lurePos).sub(fish.position);
           const targetYaw = Math.atan2(this.tempVec.x, this.tempVec.z);
           fish.headingYaw = lerpAngle(fish.headingYaw, targetYaw, dt * 3.8);
 
-          const approachSpeed = spec.speedMs * 0.92;
+          const approachSpeed = spec.speedMs * (presentationScore >= 0.25 ? 0.9 : 0.45);
           fish.position.add(this.tempVec.normalize().multiplyScalar(approachSpeed * dt));
           fish.position.y = THREE.MathUtils.clamp(fish.position.y, minY, maxY);
           fish.swimPhase += dt * 9.5;
           this.animateBodyUndulation(fish, 0.9, 0.06);
 
-          if (dist < 2.8) {
+          if (presentationScore < 0.22) {
+            fish.interest = Math.max(0, fish.interest - dt * 0.42);
+          }
+
+          if (dist < 2.65 && presentationScore >= 0.25) {
             fish.state = 'follow';
             fish.stateTimer = 0;
+            fish.interest = 0.88;
             hasActiveFollower = true;
-          } else if (dist > attractRange + 6 || fish.stateTimer > 8.5) {
+          } else if (
+            dist > attractRange + 4.5 ||
+            fish.stateTimer > 7.5 ||
+            fish.interest <= 0.15
+          ) {
             fish.state = 'patrol';
             fish.interest = 0;
           }
@@ -1856,9 +1916,9 @@ export class FishSystem {
           const targetYaw = Math.atan2(this.tempVec.x, this.tempVec.z);
           fish.headingYaw = lerpAngle(fish.headingYaw, targetYaw, dt * 5.2);
 
-          // Hold 1.15–1.85m behind lure matching its depth so underwater cam shows BOTH cleanly with zero overlap
-          const desiredOffset = Math.max(1.15, 1.85 - fish.stateTimer * 0.25);
-          const moveSpeed = flatDist > desiredOffset ? spec.speedMs * 1.15 : spec.speedMs * 0.35;
+          // Hold 1.15–1.85m behind lure matching its depth so underwater cam shows BOTH cleanly
+          const desiredOffset = Math.max(1.15, 1.85 - fish.stateTimer * 0.2);
+          const moveSpeed = flatDist > desiredOffset ? spec.speedMs * 1.12 : spec.speedMs * 0.35;
           if (flatDist > desiredOffset) {
             fish.position.x += Math.sin(targetYaw) * moveSpeed * dt;
             fish.position.z += Math.cos(targetYaw) * moveSpeed * dt;
@@ -1872,20 +1932,35 @@ export class FishSystem {
           fish.swimPhase += dt * (10 + retrieveSpeed * 6);
           this.animateBodyUndulation(fish, 1.0, 0.14);
 
-          // Strike trigger (responsive & thrilling — twitches or steady retrieve provoke the lunge!)
+          // Poor presentation for >1.6s drains follower patience until it turns away
+          if (presentationScore < 0.28) {
+            fish.interest = Math.max(0, fish.interest - dt * 0.55);
+          } else {
+            fish.interest = Math.min(1.0, fish.interest + dt * 0.25);
+          }
+
+          // Earned strike trigger (no forced timeout strike!)
           const strikeChancePerSec =
-            (0.45 + twitchImpulse * 1.65 + (retrieveSpeed > 0.2 ? 0.32 : 0)) *
+            (0.14 + presentationScore * 0.34 + presentationTrigger * 0.72) *
             affinity *
             spec.aggression;
           if (
-            fish.stateTimer > 0.85 &&
-            dist < 2.2 &&
-            (Math.random() < strikeChancePerSec * dt || fish.stateTimer > 3.6)
+            canStrike &&
+            fish.stateTimer > 1.05 &&
+            dist < 2.15 &&
+            presentationScore >= 0.35 &&
+            Math.random() < strikeChancePerSec * dt
           ) {
             fish.state = 'strike';
             fish.stateTimer = 0;
             callbacks.onStrike(fish);
-          } else if (dist > 7.5) {
+          } else if (fish.interest <= 0 || fish.stateTimer > 5.8) {
+            fish.state = 'spooked';
+            fish.stateTimer = 0;
+            fish.interest = 0;
+            fish.headingYaw += Math.PI * 0.65 * (Math.random() > 0.5 ? 1 : -1);
+            callbacks.onFollowTurnAway?.(fish);
+          } else if (dist > 6.5) {
             fish.state = 'patrol';
             fish.interest = 0;
           }

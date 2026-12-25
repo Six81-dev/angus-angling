@@ -81,7 +81,7 @@ export class CameraController {
       // SIGNATURE MECHANIC: Cinematic 3/4 front-side hero tracking angle below the surface!
       // Shows BOTH the lure's vivid wobble/flash/kick AND any stalking fish right behind it.
       const orbitAngle = -aimX * 1.15;
-      const camDist = 2.4;
+      const camDist = 2.08;
       const boatSideDir = new THREE.Vector3(0, 0, 2.2).sub(lurePos);
       boatSideDir.y = 0;
       if (boatSideDir.lengthSq() < 0.01) boatSideDir.set(0, 0, -1);

@@ -1049,7 +1049,7 @@ export class Environment {
 
         void main() {
           vec4 tex = texture2D(uMap, vUv);
-          if (tex.a < 0.25) discard;
+          if (vUv.x < 0.02 || vUv.x > 0.98 || vUv.y > 0.98 || tex.a < 0.38) discard;
 
           vec3 col = tex.rgb;
           // Reduce pale fringe on delicate feathery milfoil stems
@@ -1512,9 +1512,14 @@ export class Environment {
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
         varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
         void main() {
           vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
       fragmentShader: /* glsl */ `
@@ -1522,11 +1527,15 @@ export class Environment {
         uniform vec3 uColor;
         uniform float uOpacity;
         varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
         void main() {
-          float horiz = sin(vUv.x * 3.14159);
-          float vert = pow(vUv.y, 1.65) * smoothstep(0.0, 0.25, vUv.y);
+          float horiz = pow(sin(vUv.x * 3.14159), 2.4);
+          float vert = smoothstep(1.0, 0.72, vUv.y) * smoothstep(0.0, 0.28, vUv.y);
           float shimmer = 0.65 + 0.35 * sin(vUv.x * 16.0 + uTime * 1.4) * cos(uTime * 0.7 + vUv.y * 4.0);
-          float alpha = horiz * vert * shimmer * uOpacity;
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float angleFade = pow(abs(dot(normalize(vWorldNormal), V)), 1.4);
+          float alpha = horiz * vert * shimmer * angleFade * uOpacity;
           gl_FragColor = vec4(uColor * alpha, alpha);
         }
       `,
@@ -1548,8 +1557,52 @@ export class Environment {
     this.godRaysGroup.visible = false;
   }
 
+  private createParticleTexture(kind: 'silt' | 'bubble'): THREE.CanvasTexture {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const r = size * 0.48;
+
+    ctx.clearRect(0, 0, size, size);
+    if (kind === 'silt') {
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+      grad.addColorStop(0.38, 'rgba(225, 248, 244, 0.65)');
+      grad.addColorStop(1.0, 'rgba(200, 235, 230, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const grad = ctx.createRadialGradient(cx - 5, cy - 5, 2, cx, cy, r);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.14)');
+      grad.addColorStop(0.62, 'rgba(215, 248, 255, 0.26)');
+      grad.addColorStop(0.84, 'rgba(235, 252, 255, 0.92)');
+      grad.addColorStop(0.96, 'rgba(200, 242, 255, 0.35)');
+      grad.addColorStop(1.0, 'rgba(200, 242, 255, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      // Crisp specular catch-light dot
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.34, cy - r * 0.34, r * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   private buildUnderwaterParticles(): void {
-    // Drifting silt motes / plankton in the water column
+    // Drifting silt motes / plankton in the water column (round soft CanvasTexture sprites)
     const siltCount = 520;
     const siltPositions = new Float32Array(siltCount * 3);
     this.siltBasePositions = new Float32Array(siltCount * 3);
@@ -1569,7 +1622,9 @@ export class Environment {
     siltGeo.setAttribute('position', new THREE.BufferAttribute(siltPositions, 3));
     const siltMat = new THREE.PointsMaterial({
       color: '#a8d5cf',
-      size: 0.085,
+      map: this.createParticleTexture('silt'),
+      size: 0.065,
+      alphaTest: 0.02,
       transparent: true,
       opacity: 0.42,
       depthWrite: false,
@@ -1590,7 +1645,9 @@ export class Environment {
     bGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
     const bMat = new THREE.PointsMaterial({
       color: '#dff8ff',
-      size: 0.14,
+      map: this.createParticleTexture('bubble'),
+      size: 0.095,
+      alphaTest: 0.02,
       transparent: true,
       opacity: 0.72,
       depthWrite: false,
@@ -2858,6 +2915,7 @@ export class Environment {
 
   public setUnderwaterState(submerged: boolean, blend = submerged ? 1 : 0): void {
     this.skyMesh.visible = !submerged;
+    this.waterMesh.renderOrder = submerged ? 1 : 4;
     if (submerged) {
       this.scene.fog = this.underwaterFog;
       this.scene.background = this.underwaterFog.color;
@@ -2868,7 +2926,7 @@ export class Environment {
       this.weedUniforms.uFogDensity.value = this.underwaterFog.density * 1.32;
       this.weedUniforms.uUnderwaterMode.value = 1.0;
       this.godRaysGroup.visible = true;
-      this.godRayUniforms.uOpacity.value = this.weatherSpec.godRayOpacity * blend;
+      this.godRayUniforms.uOpacity.value = this.weatherSpec.godRayOpacity * blend * 0.65;
       this.siltPoints.visible = true;
     } else {
       this.scene.fog = this.surfaceFog;

@@ -2,7 +2,20 @@ import * as THREE from 'three';
 import { SpeciesId } from '../types';
 
 const loader = new THREE.TextureLoader();
+const imageLoader = new THREE.ImageLoader();
 const cache = new Map<string, THREE.Texture>();
+
+let transparentPlaceholderCanvas: HTMLCanvasElement | null = null;
+function getTransparentPlaceholder(): HTMLCanvasElement {
+  if (!transparentPlaceholderCanvas) {
+    transparentPlaceholderCanvas = document.createElement('canvas');
+    transparentPlaceholderCanvas.width = 1;
+    transparentPlaceholderCanvas.height = 1;
+    const ctx = transparentPlaceholderCanvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, 1, 1);
+  }
+  return transparentPlaceholderCanvas;
+}
 
 function loadTex(
   path: string,
@@ -12,13 +25,29 @@ function loadTex(
     repeatY?: number;
     anisotropy?: number;
     clamp?: boolean;
+    cutout?: boolean;
   } = {}
 ): THREE.Texture {
-  const key = `${path}|${opts.srgb ?? true}|${opts.repeatX ?? 1}|${opts.repeatY ?? 1}|${opts.clamp ?? false}`;
+  const key = `${path}|${opts.srgb ?? true}|${opts.repeatX ?? 1}|${opts.repeatY ?? 1}|${opts.clamp ?? false}|${opts.cutout ?? false}`;
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const tex = loader.load(`./textures/${path}`);
+  let tex: THREE.Texture;
+  if (opts.cutout) {
+    tex = new THREE.Texture(getTransparentPlaceholder());
+    tex.flipY = true;
+    tex.needsUpdate = true;
+    imageLoader.load(`./textures/${path}`, (img) => {
+      // Drop the 1x1 WebGL2 immutable texStorage2D allocation before uploading the real PNG
+      tex.dispose();
+      tex.image = img;
+      tex.needsUpdate = true;
+    });
+  } else {
+    tex = loader.load(`./textures/${path}`, () => {
+      tex.needsUpdate = true;
+    });
+  }
   tex.anisotropy = opts.anisotropy ?? 8;
   tex.colorSpace = opts.srgb === false ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   if (opts.clamp) {
@@ -55,7 +84,7 @@ export function getFishPBR(speciesId: SpeciesId): {
 }
 
 export function getFishFinCutout(): THREE.Texture {
-  return loadTex('fish_fin.png', { srgb: true, clamp: true });
+  return loadTex('fish_fin.png', { srgb: true, clamp: true, cutout: true });
 }
 
 export function getRiverbedPBR(repeat = 14): {
@@ -103,13 +132,13 @@ export function getBarkPBR(repeatX = 2, repeatY = 2): {
 }
 
 export function getSpruceCutout(): THREE.Texture {
-  return loadTex('foliage_spruce.png', { srgb: true, clamp: true });
+  return loadTex('foliage_spruce.png', { srgb: true, clamp: true, cutout: true });
 }
 
 export function getMapleCutout(): THREE.Texture {
-  return loadTex('foliage_maple.png', { srgb: true, clamp: true });
+  return loadTex('foliage_maple.png', { srgb: true, clamp: true, cutout: true });
 }
 
 export function getWeedCutout(): THREE.Texture {
-  return loadTex('weed_milfoil.png', { srgb: true, clamp: true });
+  return loadTex('weed_milfoil.png', { srgb: true, clamp: true, cutout: true });
 }

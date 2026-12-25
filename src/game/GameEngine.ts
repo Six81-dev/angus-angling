@@ -85,12 +85,21 @@ export class GameEngine {
   // Strike & Fight
   private strikeFish: ActiveFish | null = null;
   private strikeWindowTimer = 0;
-  private readonly strikeWindowDuration = 1.35;
+  private readonly strikeWindowDuration = 0.95;
   private hookedFish: ActiveFish | null = null;
   private tension = 0.3;
   private dragSetting = 0.62;
   private lineWarning: HUDState['lineWarning'] = 'none';
   private rodAngleQuality: HUDState['rodAngleQuality'] = 'neutral';
+
+  // Presentation cadence & strike pacing
+  private reelDuty = 0;
+  private pauseTimer = 0;
+  private recentTwitchEnergy = 0;
+  private wasReelingLastFrame = false;
+  private presentationScore = 0;
+  private presentationTrigger = 0;
+  private strikeCooldown = 0;
 
   // Follow telemetry
   private followingCount = 0;
@@ -327,6 +336,11 @@ export class GameEngine {
     this.rodStickX = THREE.MathUtils.clamp(x, -1, 1);
     this.rodStickY = THREE.MathUtils.clamp(y, -1, 1);
     this.rodStickActive = active;
+
+    // Snapping the right thumb stick upward or hard sideways sets the hook during a strike!
+    if (active && this.phase === 'strike' && (this.rodStickY > 0.35 || Math.abs(this.rodStickX) > 0.55)) {
+      this.setHook();
+    }
   }
 
   public setLure(lureId: LureId): void {
@@ -385,6 +399,119 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private resetPresentation(): void {
+    this.reelDuty = 0;
+    this.pauseTimer = 0;
+    this.recentTwitchEnergy = 0;
+    this.wasReelingLastFrame = false;
+    this.presentationScore = 0;
+    this.presentationTrigger = 0;
+  }
+
+  private evaluatePresentation(dt: number, isReeling: boolean, bottomY: number): void {
+    const spec = LURES[this.lureId];
+    const [optMin, optMax] = spec.optimalRetrieveSpeed;
+
+    // Track rolling reel duty, pause duration, and recent twitch/jig energy
+    this.reelDuty = THREE.MathUtils.lerp(this.reelDuty, isReeling ? 1 : 0, Math.min(1, dt * 2.1));
+    if (isReeling) {
+      this.pauseTimer = 0;
+    } else {
+      this.pauseTimer += dt;
+    }
+    this.recentTwitchEnergy = Math.max(0, this.recentTwitchEnergy - dt * 0.48);
+
+    // Subtle trigger pulse on a cadence pause shift right after active reeling or twitching
+    const pauseTransition = this.wasReelingLastFrame && !isReeling && this.reelDuty > 0.35;
+    this.presentationTrigger = Math.max(
+      this.twitchImpulse,
+      pauseTransition ? 0.55 : Math.max(0, this.presentationTrigger - dt * 1.4)
+    );
+    this.wasReelingLastFrame = isReeling;
+
+    const nearBottom = this.lurePos.y <= bottomY + 0.75;
+    let targetScore = 0.06;
+
+    if (spec.id === 'crankbait') {
+      if (isReeling) {
+        if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
+          targetScore = 0.94;
+        } else if (this.retrieveSpeed >= optMin - 0.12 && this.retrieveSpeed <= optMax + 0.12) {
+          targetScore = 0.52;
+        } else {
+          targetScore = 0.32;
+        }
+      } else if (this.pauseTimer < 0.75 && this.reelDuty > 0.35) {
+        targetScore = 0.78;
+      } else {
+        targetScore = 0.06;
+      }
+    } else if (spec.id === 'bucktail') {
+      if (isReeling) {
+        if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
+          targetScore = 0.95;
+        } else if (this.retrieveSpeed < optMin) {
+          targetScore = 0.28;
+        } else {
+          targetScore = 0.52;
+        }
+      } else {
+        targetScore = 0.05;
+      }
+    } else if (spec.id === 'jerkbait') {
+      if (this.recentTwitchEnergy > 0.25) {
+        if (!isReeling && this.pauseTimer >= 0.15 && this.pauseTimer <= 1.9) {
+          targetScore = 0.98;
+        } else if (this.twitchImpulse > 0.2) {
+          targetScore = 0.94;
+        } else {
+          targetScore = 0.72;
+        }
+      } else if (isReeling) {
+        targetScore = 0.28;
+      } else {
+        targetScore = 0.06;
+      }
+    } else if (spec.id === 'swimbait') {
+      if (isReeling) {
+        if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
+          targetScore = 0.93;
+        } else if (this.retrieveSpeed > 0.78) {
+          targetScore = 0.32;
+        } else {
+          targetScore = 0.48;
+        }
+      } else if (this.pauseTimer < 0.65 && this.reelDuty > 0.3) {
+        targetScore = 0.6;
+      } else {
+        targetScore = 0.06;
+      }
+    } else {
+      // bottom-rig: requires staying near riverbed cobble + slow drag or Jig hops
+      if (nearBottom) {
+        if (this.recentTwitchEnergy > 0.2 || (isReeling && this.retrieveSpeed <= optMax + 0.05)) {
+          targetScore = 0.95;
+        } else if (this.pauseTimer < 1.3 && this.reelDuty > 0.18) {
+          targetScore = 0.74;
+        } else if (isReeling) {
+          targetScore = 0.34;
+        } else {
+          targetScore = 0.12;
+        }
+      } else if (isReeling && this.retrieveSpeed > 0.55) {
+        targetScore = 0.08;
+      } else {
+        targetScore = 0.14;
+      }
+    }
+
+    this.presentationScore = THREE.MathUtils.lerp(
+      this.presentationScore,
+      targetScore,
+      Math.min(1, dt * (targetScore > this.presentationScore ? 5.5 : 3.2))
+    );
+  }
+
   private cancelActiveCast(): void {
     if (this.hookedFish) {
       this.fishSystem.respawnFish(this.hookedFish);
@@ -392,6 +519,8 @@ export class GameEngine {
     }
     this.strikeFish = null;
     this.strikeWindowTimer = 0;
+    this.strikeCooldown = 0;
+    this.resetPresentation();
     this.lureRenderer.setVisible(false);
     this.fishSystem.resetNonFightFish();
     if (this.phase !== 'title') {
@@ -405,6 +534,7 @@ export class GameEngine {
   public triggerTwitch(): void {
     if (this.phase === 'retrieving') {
       this.twitchImpulse = 1.0;
+      this.recentTwitchEnergy = 1.0;
       this.sound.playTwitch();
       const spec = LURES[this.lureId];
       if (spec.actionStyle === 'hop') {
@@ -438,6 +568,8 @@ export class GameEngine {
     this.cameraMode = 'castFlight';
     this.manualSurfacePeek = false;
     this.aimReticle.visible = false;
+    this.strikeCooldown = 0;
+    this.resetPresentation();
 
     const start = this.boat.getRodTipWorldPosition(new THREE.Vector3());
     this.lurePos.copy(start);
@@ -473,7 +605,7 @@ export class GameEngine {
     this.strikeWindowTimer = 0;
     this.hookedFish.state = 'fight';
     this.hookedFish.stateTimer = 0;
-    this.tension = 0.52;
+    this.tension = 0.58;
     this.phase = 'fighting';
     this.cameraMode = 'fight';
     this.manualSurfacePeek = false;
@@ -751,6 +883,11 @@ export class GameEngine {
       const bottomY = getRiverbedHeight(this.lurePos.x, this.lurePos.z, this.spotId);
       const maxDepthY = bottomY + 0.24;
 
+      this.strikeCooldown = Math.max(0, this.strikeCooldown - dt);
+      if (this.phase === 'retrieving') {
+        this.evaluatePresentation(dt, isReeling, bottomY);
+      }
+
       if (isReeling) {
         const pull = 0.9 + this.retrieveSpeed * 2.15;
         this.lurePos.x += dirX * pull * dt;
@@ -787,17 +924,15 @@ export class GameEngine {
 
       if (this.phase === 'strike') {
         this.strikeWindowTimer -= dt;
-        if (isReeling) {
-          // Responsive hookset if already actively reeling!
-          this.setHook();
-        } else if (this.strikeWindowTimer <= 0) {
+        if (this.strikeWindowTimer <= 0) {
           if (this.strikeFish) {
             this.strikeFish.state = 'spooked';
             this.strikeFish.stateTimer = 0;
             this.strikeFish = null;
           }
+          this.strikeCooldown = 3.2;
           this.phase = 'retrieving';
-          this.showToast('Missed the strike — try twitching right when they lunge!');
+          this.showToast('Missed the strike — lift rod or tap Jig right on the hit!');
         }
       }
 
@@ -860,7 +995,7 @@ export class GameEngine {
       else this.lineWarning = 'none';
 
       // Attach lure cleanly at hooked fish's mouth/snout tip (avoid center-body clipping)
-      const mouthOffset = SPECIES[fish.speciesId].bodyAspect.lengthScale * 0.44;
+      const mouthOffset = fish.bodyLen * 0.48;
       this.lurePos.set(
         fish.position.x + Math.sin(fish.headingYaw) * mouthOffset,
         fish.position.y,
@@ -887,6 +1022,9 @@ export class GameEngine {
       lureActive: this.phase === 'retrieving',
       retrieveSpeed: isReeling ? this.retrieveSpeed : 0.05,
       twitchImpulse: this.twitchImpulse,
+      presentationScore: this.presentationScore,
+      presentationTrigger: this.presentationTrigger,
+      canStrike: this.strikeCooldown <= 0,
       hookedFish: this.hookedFish,
       tension: this.tension,
       rodSidePull: activeSidePull,
@@ -899,8 +1037,12 @@ export class GameEngine {
           this.phase = 'strike';
           this.env.spawnBubbles(fish.position, 18, 0.5);
           this.sound.playStrike();
-          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name}!`, 1.4);
+          this.showToast(`STRIKE! ${SPECIES[fish.speciesId].name} — LIFT ROD or TAP JIG!`, 1.4);
           this.emitHud();
+        },
+        onFollowTurnAway: (fish) => {
+          this.strikeCooldown = 2.6;
+          this.showToast(`${SPECIES[fish.speciesId].name} followed — turned away!`, 1.8);
         },
         onBreach: (fish) => {
           this.sound.playBreachSplash();
@@ -1011,32 +1153,47 @@ export class GameEngine {
     }
 
     const spec = LURES[this.lureId];
+    const [optMin, optMax] = spec.optimalRetrieveSpeed;
     const isReeling =
-      (this.pointerDownLeft || this.keys.has('KeyW')) &&
+      (this.pointerDownLeft || this.reelButtonHeld || this.keys.has('KeyW')) &&
       (this.phase === 'retrieving' || this.phase === 'fighting');
+    const nearBottom = this.lurePos.y <= -bottomAtLureM + 0.75;
 
-    const actionLabel =
-      this.twitchImpulse > 0.25
-        ? spec.actionStyle === 'slash'
-          ? 'Darting Slash!'
+    let actionLabel: string;
+    if (this.twitchImpulse > 0.25) {
+      actionLabel =
+        spec.actionStyle === 'slash'
+          ? 'Darting Slash! ★'
           : spec.actionStyle === 'hop'
-            ? 'Silt Hop!'
-            : 'Twitched!'
-        : isReeling
-          ? spec.actionStyle === 'wobble'
-            ? 'Tight Wobble'
-            : spec.actionStyle === 'flash'
-              ? 'Blade Flashing'
-              : spec.actionStyle === 'kick'
-                ? 'Tail Kicking'
-                : spec.actionStyle === 'slash'
-                  ? 'Swimming'
-                  : 'Dragging Cobble'
-          : spec.buoyancy > 0.08
-            ? 'Rising Slowly'
-            : spec.buoyancy < -0.08
-              ? 'Sinking'
-              : 'Suspending';
+            ? 'Silt Hop! ★'
+            : 'Twitched! ★';
+    } else if (this.presentationScore >= 0.65) {
+      actionLabel =
+        spec.id === 'crankbait'
+          ? 'Tight Wobble ★'
+          : spec.id === 'bucktail'
+            ? 'Blade Flashing ★'
+            : spec.id === 'jerkbait'
+              ? 'Twitch-Pause ★'
+              : spec.id === 'swimbait'
+                ? 'Slow-Roll ★'
+                : 'Cobble Hop ★';
+    } else if (spec.id === 'bottom-rig' && !nearBottom) {
+      actionLabel = 'Drop to Bottom';
+    } else if (spec.id === 'jerkbait' && this.recentTwitchEnergy <= 0.25) {
+      actionLabel = 'Try Jig+Pause';
+    } else if (isReeling) {
+      if (this.retrieveSpeed > optMax + 0.08) actionLabel = 'Too Fast';
+      else if (this.retrieveSpeed < optMin - 0.08) actionLabel = 'Too Slow';
+      else actionLabel = 'Retrieving';
+    } else {
+      actionLabel =
+        spec.buoyancy > 0.08
+          ? 'Rising Slowly'
+          : spec.buoyancy < -0.08
+            ? 'Sinking'
+            : 'Suspending';
+    }
 
     this.onStateUpdate({
       phase: this.phase,
