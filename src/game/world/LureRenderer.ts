@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { LureId } from '../types';
 import { LURES } from '../data/lures';
+import { enableWaterOptics } from './WaterOptics';
 import { createLureTexture } from '../utils/ProceduralTextures';
 
 interface LoftStation {
@@ -158,6 +159,7 @@ export class LureRenderer {
     scene.add(this.group);
 
     if (!this.previewOnly) {
+      enableWaterOptics(this.group);
       // Layered multi-puff silt cloud plume for bottom-rig hops
       this.initSiltPuffs();
 

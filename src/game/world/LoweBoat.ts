@@ -3,10 +3,11 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { getMarineCarpetPBR } from '../utils/AssetTextures';
 import { createBoatDecalTexture } from '../utils/ProceduralTextures';
 import { getWaterWaveHeight } from './Environment';
+import { mergeStatic } from '../render/mergeStatic';
 
 /** Box with a small rolled edge. Real panels catch a highlight along their edges; razor-sharp boxes don't. */
 function softBox(w: number, h: number, d: number, radius = 0.01): THREE.BufferGeometry {
-  return new RoundedBoxGeometry(w, h, d, 2, Math.min(radius, Math.min(w, h, d) * 0.35));
+  return new RoundedBoxGeometry(w, h, d, 1, Math.min(radius, Math.min(w, h, d) * 0.35));
 }
 
 interface BoatMaterials {
@@ -104,6 +105,7 @@ export class LoweBoat {
     this.buildMercuryOutboard();
     this.buildCastingRod();
 
+    mergeStatic(this.hullGroup, [this.rodPivot, this.reelHandlePivot, this.propMesh, this.trollingProp]);
     this.group.add(this.hullGroup);
     // Sits about 0.2 m into the water, like the loaded boat does
     this.group.position.set(0, -0.07, 0);
@@ -783,12 +785,12 @@ export class LoweBoat {
     // --- Red bow cap following the sheer across the blunt nose ---
     const capGrid: THREE.Vector3[][] = [];
     for (let i = 0; i <= 10; i++) {
-      const z = THREE.MathUtils.lerp(1.98, 2.66, i / 10);
+      const z = THREE.MathUtils.lerp(1.98, 2.7, i / 10);
       const half = this.innerHalfBeamAtZ(z) + 0.05;
       const row: THREE.Vector3[] = [];
       for (let j = 0; j <= 12; j++) {
         const f = (j / 12) * 2 - 1;
-        row.push(new THREE.Vector3(-f * half, this.sheerYAtZ(z) + 0.012 + 0.022 * (1 - f * f), z));
+        row.push(new THREE.Vector3(-f * half, this.sheerYAtZ(z) + 0.022 + 0.02 * (1 - f * f), z));
       }
       capGrid.push(row);
     }
@@ -1422,7 +1424,7 @@ export class LoweBoat {
 
   /** Stuffed cushion in the X-Y plane facing +Z; the art maps to the front, the back stays black. */
   private createPillow(w: number, h: number, d: number, taper = 0): THREE.BufferGeometry {
-    const geo = new THREE.SphereGeometry(1, 40, 24);
+    const geo = new THREE.SphereGeometry(1, 28, 18);
     geo.rotateX(Math.PI / 2);
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
     const uv = geo.getAttribute('uv') as THREE.BufferAttribute;

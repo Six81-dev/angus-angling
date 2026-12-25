@@ -12,6 +12,7 @@ import { SPECIES } from '../data/species';
 import { WEATHER_ECOLOGY } from '../data/weather';
 import { FinTexture, getFinTexture, getFishPBR } from '../utils/AssetTextures';
 import { getRiverbedHeight } from './Environment';
+import { enableWaterOptics } from './WaterOptics';
 import {
   FISH_ANATOMY,
   FishDims,
@@ -675,6 +676,7 @@ export class FishSystem {
     const pos = new THREE.Vector3(spreadX, -targetDepthM, spreadZ);
     root.position.copy(pos);
     this.group.add(root);
+    enableWaterOptics(root);
 
     const id = `fish-${++this.fishCounter}`;
     this.rigs.set(id, rig);

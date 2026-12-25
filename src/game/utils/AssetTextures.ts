@@ -140,10 +140,6 @@ export function getSpruceCutout(): THREE.Texture {
   return loadTex('foliage_spruce.png', { srgb: true, clamp: true, cutout: true });
 }
 
-export function getMapleCutout(): THREE.Texture {
-  return loadTex('foliage_maple.png', { srgb: true, clamp: true, cutout: true });
-}
-
 export function getRiverBoulderPBR(repeatX = 1.8, repeatY = 1.8): {
   map: THREE.Texture;
   normalMap: THREE.Texture;
@@ -156,4 +152,17 @@ export function getRiverBoulderPBR(repeatX = 1.8, repeatY = 1.8): {
 
 export function getWeedCutout(): THREE.Texture {
   return loadTex('weed_milfoil.png', { srgb: true, clamp: true, cutout: true });
+}
+
+export function getWaterNormalTexture(): THREE.Texture {
+  return loadTex('water_normal.webp', { srgb: false });
+}
+
+export function getCausticsTexture(): THREE.Texture {
+  return loadTex('caustics.webp', { srgb: false });
+}
+
+/** Dense, near-neutral leaf cluster; instance tints supply the season's colour. */
+export function getLeafMassCutout(): THREE.Texture {
+  return loadTex('foliage_leafmass.webp', { srgb: true, clamp: true, cutout: true });
 }
