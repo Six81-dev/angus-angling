@@ -141,10 +141,10 @@ body,
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
 }
 
-.gui-corner.tl { top: 6px; left: 6px; }
-.gui-corner.tr { top: 6px; right: 6px; transform: scaleX(-1); }
-.gui-corner.bl { bottom: 6px; left: 6px; transform: scaleY(-1); }
-.gui-corner.br { bottom: 6px; right: 6px; transform: scale(-1, -1); }
+.gui-corner.tl { top: calc(6px + env(safe-area-inset-top)); left: calc(6px + env(safe-area-inset-left)); }
+.gui-corner.tr { top: calc(6px + env(safe-area-inset-top)); right: calc(6px + env(safe-area-inset-right)); transform: scaleX(-1); }
+.gui-corner.bl { bottom: calc(6px + env(safe-area-inset-bottom)); left: calc(6px + env(safe-area-inset-left)); transform: scaleY(-1); }
+.gui-corner.br { bottom: calc(6px + env(safe-area-inset-bottom)); right: calc(6px + env(safe-area-inset-right)); transform: scale(-1, -1); }
 
 /* ── Shared Hand-Inked Timber & Brass Panel ── */
 .maritime-panel {
@@ -296,8 +296,8 @@ body,
 /* ── Top-Left: Unified Captain & River Crest ── */
 .hud-top-left {
   position: fixed;
-  top: 14px;
-  left: 16px;
+  top: calc(14px + env(safe-area-inset-top));
+  left: calc(16px + env(safe-area-inset-left));
   z-index: 12;
   display: flex;
   align-items: center;
@@ -310,6 +310,8 @@ body,
   position: relative;
   border-radius: 99px 14px 14px 99px;
   min-height: 48px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .captain-medallion-btn {
@@ -353,6 +355,8 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .spot-plate-btn:hover .spot-name {
@@ -367,6 +371,9 @@ body,
   color: var(--parchment);
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
   transition: color 0.15s ease;
 }
 
@@ -401,8 +408,8 @@ body,
 /* ── Top-Right: Single Unified Brass Utility Strip ── */
 .hud-top-right {
   position: fixed;
-  top: 14px;
-  right: 16px;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
   z-index: 12;
   display: flex;
   align-items: center;
@@ -452,7 +459,7 @@ body,
 /* ── Toast Banner ── */
 #hud-toast-slot {
   position: fixed;
-  top: 72px;
+  top: calc(72px + env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
@@ -478,8 +485,8 @@ body,
 /* ── Bottom-Left Integrated REEL Control Dock + Collapsible Brass Sonar ── */
 .left-control-dock {
   position: fixed;
-  left: 16px;
-  bottom: 14px;
+  left: calc(16px + env(safe-area-inset-left));
+  bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 12;
   display: flex;
   align-items: flex-end;
@@ -716,8 +723,8 @@ body,
 /* ── Bottom-Right Integrated ROD ANGLE Thumb Stick Dock ── */
 .right-stick-dock {
   position: fixed;
-  right: 16px;
-  bottom: 14px;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(14px + env(safe-area-inset-bottom));
   z-index: 12;
   display: flex;
   flex-direction: column;
@@ -885,7 +892,7 @@ body,
 .hud-center-bottom {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 11;
   display: flex;
@@ -952,6 +959,12 @@ body,
   text-transform: uppercase;
   margin-bottom: 5px;
   color: var(--parchment);
+}
+
+.bar-label-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bar-track {
@@ -1342,7 +1355,7 @@ body,
   color: var(--brass-bright);
 }
 
-/* ── Responsive Tuning (clean zero-overlap from 720px to 1920px+) ── */
+/* ── Responsive Tuning (zero overlap across mobile portrait, landscape & desktop) ── */
 @media (max-width: 1060px) {
   .sonar-scope {
     width: 140px;
@@ -1369,65 +1382,234 @@ body,
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .sonar-scope {
     display: none;
   }
-  .gui-corner {
-    width: 38px;
-    height: 38px;
-  }
+}
+
+@media (max-width: 900px) {
   .hud-top-left {
-    top: 10px;
-    left: 10px;
+    max-width: calc(100vw - 335px);
   }
   .captain-crest-wrap {
-    padding: 4px 10px 4px 44px;
-    min-height: 40px;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 760px) {
+  .gui-corner {
+    width: 30px;
+    height: 30px;
+    opacity: 0.65;
+  }
+
+  /* Row 1: Captain & Spot Crest */
+  .hud-top-left {
+    top: calc(10px + env(safe-area-inset-top));
+    left: calc(10px + env(safe-area-inset-left));
+    right: calc(10px + env(safe-area-inset-right));
+    max-width: none;
+  }
+  .captain-crest-wrap {
+    width: 100%;
+    padding: 4px 12px 4px 48px;
+    min-height: 44px;
   }
   .captain-medallion-btn {
     width: 46px;
     height: 46px;
     left: -4px;
   }
-  .spot-name {
-    font-size: 11.5px;
+  .spot-plate-btn {
+    flex: 1;
   }
+  .spot-name {
+    font-size: 12px;
+  }
+
+  /* Row 2: Brass Utility Strip */
   .hud-top-right {
-    top: 10px;
-    right: 10px;
-    padding: 3px;
+    top: calc(60px + env(safe-area-inset-top));
+    left: calc(10px + env(safe-area-inset-left));
+    right: calc(10px + env(safe-area-inset-right));
+    justify-content: space-between;
+    padding: 3px 5px;
+  }
+  .key-hint {
+    display: none;
   }
   .util-btn {
-    padding: 5px 7px;
-    font-size: 9px;
+    padding: 5px 6px;
+    font-size: 9.5px;
+    flex: 1;
+    justify-content: center;
   }
-  .left-control-dock {
-    left: 10px;
-    bottom: 10px;
+  #btn-help.util-btn {
+    flex: 0 0 auto;
+    padding: 5px 9px;
   }
-  .right-stick-dock {
-    right: 10px;
-    bottom: 10px;
-  }
+
+  /* Row 3: Contextual Fight / Cast Power / Telemetry Ribbon */
   .hud-center-bottom {
-    bottom: 12px;
-  }
-  .telemetry-ribbon {
-    padding: 5px 11px;
-    gap: 8px;
-  }
-  .ribbon-val {
-    font-size: 11.5px;
+    top: calc(98px + env(safe-area-inset-top));
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(360px, calc(100vw - 20px));
   }
   .fight-ribbon {
-    width: 210px;
+    width: 100%;
+    padding: 8px 12px;
   }
+  .telemetry-ribbon {
+    max-width: 100%;
+    padding: 6px 12px;
+    gap: 9px;
+  }
+  .ribbon-val {
+    font-size: 12px;
+  }
+  .bar-label-row {
+    font-size: 9.5px;
+  }
+
+  /* Toast Slot positioned cleanly above bottom thumb docks */
+  #hud-toast-slot {
+    top: auto;
+    bottom: calc(194px + env(safe-area-inset-bottom));
+    width: max-content;
+    max-width: calc(100vw - 24px);
+  }
+  .hud-toast {
+    white-space: normal;
+    text-align: center;
+    font-size: 11.5px;
+    padding: 6px 13px;
+  }
+
+  /* Bottom Corner Thumb Docks */
+  .left-control-dock {
+    left: calc(10px + env(safe-area-inset-left));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .right-stick-dock {
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .reel-dock {
+    padding: 8px 10px;
+  }
+  .reel-btn-wrap {
+    width: 90px;
+    height: 90px;
+  }
+  .reel-action-btn {
+    width: 72px;
+    height: 72px;
+  }
+  .reel-crank-svg {
+    width: 40px;
+    height: 40px;
+  }
+  .brass-mini-btn {
+    padding: 4px 7px;
+    font-size: 9.5px;
+  }
+  .brass-mini-btn.twitch {
+    padding: 4px 9px;
+  }
+  .stick-dock {
+    padding: 8px 10px 7px;
+  }
+  .rod-thumbstick {
+    width: 98px;
+    height: 98px;
+  }
+  .rod-stick-knob {
+    width: 38px;
+    height: 38px;
+  }
+  .lure-chip-btn {
+    padding: 5px 10px 5px 7px;
+    max-width: 162px;
+  }
+  .lure-chip-name {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Title Screen & Modals */
   .title-overlay {
-    padding: 26px 24px;
+    padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom));
+  }
+  .title-portrait-row {
+    gap: 14px;
   }
   .title-angus-portrait {
-    width: 110px;
-    height: 110px;
+    width: 96px;
+    height: 96px;
+  }
+  .title-heading {
+    font-size: clamp(32px, 10vw, 48px);
+  }
+  .title-sub {
+    font-size: 13.5px;
+  }
+  .drawer-backdrop {
+    padding: 12px;
+  }
+  .drawer-header {
+    padding: 12px 16px;
+  }
+  .drawer-title {
+    font-size: 16px;
+  }
+  .drawer-body {
+    padding: 14px 16px;
+  }
+  .drawer-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .captain-profile-banner {
+    padding: 10px 12px;
+    gap: 12px;
+  }
+  .captain-profile-img {
+    width: 64px;
+    height: 64px;
+  }
+  .control-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+@media (max-height: 460px) and (min-width: 761px) {
+  .gui-corner {
+    width: 30px;
+    height: 30px;
+  }
+  #hud-toast-slot {
+    top: calc(74px + env(safe-area-inset-top));
+  }
+  .reel-btn-wrap {
+    width: 84px;
+    height: 84px;
+  }
+  .reel-action-btn {
+    width: 66px;
+    height: 66px;
+  }
+  .rod-thumbstick {
+    width: 92px;
+    height: 92px;
+  }
+  .rod-stick-knob {
+    width: 36px;
+    height: 36px;
   }
 }

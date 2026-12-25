@@ -394,7 +394,7 @@ export class HUD {
       <div class="maritime-panel hud-top-right hud-interactive">
         <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
         <span class="util-sep"></span>
-        <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'} · V</button>
+        <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span></button>
         <span class="util-sep"></span>
         <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
         <span class="util-sep"></span>
@@ -660,7 +660,7 @@ export class HUD {
           <div class="drawer-modal">
             <div class="drawer-header">
               <div class="drawer-title">Tackle Box</div>
-              <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
+              <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
             </div>
             <div class="drawer-body drawer-grid-2">
               ${LURE_LIST.map((l) => {
@@ -692,7 +692,7 @@ export class HUD {
           <div class="drawer-modal">
             <div class="drawer-header">
               <div class="drawer-title">Fredericton · Wolastoq River Spots</div>
-              <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
+              <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
             </div>
             <div class="drawer-body drawer-grid-2">
               ${SPOT_LIST.map((sp) => `
@@ -742,7 +742,7 @@ export class HUD {
           <div class="drawer-modal">
             <div class="drawer-header">
               <div class="drawer-title">Captain Angus’s Livewell & Log</div>
-              <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
+              <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
             </div>
             <div class="drawer-body">
               <div class="captain-profile-banner">
@@ -767,7 +767,7 @@ export class HUD {
         <div class="drawer-modal" style="width:min(520px,100%);">
           <div class="drawer-header">
             <div class="drawer-title">Boat & Tackle Controls</div>
-            <button class="drawer-close" id="btn-close-drawer">Close · Esc</button>
+            <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
           </div>
           <div class="drawer-body controls-list">
             <div class="control-row"><span>Cast / Set Hook / Reel</span><span class="kbd">Left Reel Btn / Click / W</span></div>
