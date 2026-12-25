@@ -61,6 +61,11 @@ export class HUD {
   private stickX = 0;
   private stickY = 0;
 
+  // One-shot AAA splash screen intro state
+  private hasPlayedTitleIntro = false;
+  private introActive = false;
+  private introTimers: number[] = [];
+
   constructor(root: HTMLElement, callbacks: HUDCallbacks) {
     this.root = root;
     this.lensEl = document.getElementById('underwater-lens')!;
@@ -80,7 +85,13 @@ export class HUD {
     if (!target) return;
 
     if (target.closest('#btn-launch-boat')) {
+      this.clearIntroTimers();
+      this.introActive = false;
       this.callbacks.onLaunch();
+      return;
+    }
+    if (this.introActive && target.closest('#title-splash-curtain, #title-overlay')) {
+      this.finishTitleSplashIntro(true);
       return;
     }
     if (target.closest('#btn-weather-cycle')) {
@@ -315,20 +326,208 @@ export class HUD {
     }
   }
 
+  private clearIntroTimers(): void {
+    for (const id of this.introTimers) {
+      window.cancelAnimationFrame(id);
+    }
+    this.introTimers = [];
+  }
+
+  private startTitleSplashIntro(): void {
+    const overlay = this.root.querySelector('#title-overlay') as HTMLElement | null;
+    const curtain = this.root.querySelector('#title-splash-curtain') as HTMLElement | null;
+    const corners = this.root.querySelector('.gui-frame-corners') as HTMLElement | null;
+    const portrait = overlay?.querySelector('.title-angus-portrait') as HTMLImageElement | null;
+    const wordmark = overlay?.querySelector('.title-wordmark') as HTMLElement | null;
+    if (!overlay || !curtain || !portrait || !wordmark) return;
+
+    this.hasPlayedTitleIntro = true;
+    this.introActive = true;
+
+    // Measure exact resting rects ("Last" in FLIP) BEFORE applying intro offsets
+    const pRect = portrait.getBoundingClientRect();
+    const wRect = wordmark.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const isShort = vh < 540;
+
+    const pScale = Math.max(
+      1.15,
+      isShort
+        ? Math.min(1.38, (vh * 0.34) / Math.max(60, pRect.height))
+        : Math.min(2.05, Math.min(vw * 0.5, vh * 0.28) / Math.max(60, pRect.height))
+    );
+    const pTargetX = vw * 0.5;
+    const pTargetY = vh * (isShort ? 0.33 : 0.36);
+
+    const wScale = Math.max(
+      1.0,
+      Math.min(1.24, isShort ? 1.08 : (vw * 0.84) / Math.max(120, wRect.width))
+    );
+    const wTargetX = vw * 0.5;
+    const wTargetY =
+      pTargetY +
+      pRect.height * pScale * 0.5 +
+      wRect.height * wScale * 0.5 +
+      (isShort ? 14 : 24);
+
+    const pDx = pTargetX - (pRect.left + pRect.width * 0.5);
+    const pDy = pTargetY - (pRect.top + pRect.height * 0.5);
+    const wDx = wTargetX - (wRect.left + wRect.width * 0.5);
+    const wDy = wTargetY - (wRect.top + wRect.height * 0.5);
+
+    overlay.style.setProperty('--p-dx', `${pDx.toFixed(1)}px`);
+    overlay.style.setProperty('--p-dy', `${pDy.toFixed(1)}px`);
+    overlay.style.setProperty('--p-scale', pScale.toFixed(3));
+    overlay.style.setProperty('--w-dx', `${wDx.toFixed(1)}px`);
+    overlay.style.setProperty('--w-dy', `${wDy.toFixed(1)}px`);
+    overlay.style.setProperty('--w-scale', wScale.toFixed(3));
+    curtain.style.setProperty('--p-target-y', `${pTargetY.toFixed(1)}px`);
+
+    overlay.classList.add('intro-active', 'intro-stage-dark');
+    corners?.classList.add('intro-corners-hidden');
+    overlay.style.visibility = 'visible';
+
+    // Commit dark starting transform before triggering transitions
+    void overlay.offsetWidth;
+
+    // Use clamped rAF delta time (max 50ms/frame) so WebGL shader compile pauses NEVER skip the intro!
+    let elapsedMs = 0;
+    let lastTs = 0;
+    let warmupFrames = 2;
+    let stage = 0;
+    const myOverlay = overlay;
+
+    const tick = (now: number): void => {
+      if (!this.introActive || !myOverlay.isConnected) return;
+      if (warmupFrames > 0) {
+        // Wait for portrait PNG to decode (or let 2 painted frames clear first) before kicking off emergence
+        if (portrait.complete && portrait.naturalWidth > 0) {
+          warmupFrames--;
+        } else if (lastTs === 0) {
+          lastTs = now;
+        } else if (now - lastTs > 900) {
+          warmupFrames = 0;
+        }
+        const rafId = window.requestAnimationFrame(tick);
+        this.introTimers = [rafId];
+        return;
+      }
+
+      if (lastTs === 0) lastTs = now;
+      elapsedMs += Math.min(50, Math.max(0, now - lastTs));
+      lastTs = now;
+
+      // 1. Emerge out of darkness into hero center stage (+60ms)
+      if (stage < 1 && elapsedMs >= 60) {
+        stage = 1;
+        overlay.classList.remove('intro-stage-dark');
+        overlay.classList.add('intro-stage-emerge');
+        curtain.classList.add('emerge');
+      }
+      // 2. Hero golden gleam sweep & crest pulse (+1150ms)
+      if (stage < 2 && elapsedMs >= 1150) {
+        stage = 2;
+        overlay.classList.add('intro-stage-gleam');
+        curtain.classList.add('gleam');
+      }
+      // 3. FLIP-glide back into exact resting layout & dissolve darkness (+2350ms)
+      if (stage < 3 && elapsedMs >= 2350) {
+        stage = 3;
+        overlay.classList.remove('intro-stage-emerge', 'intro-stage-gleam');
+        overlay.classList.add('intro-stage-settle');
+        curtain.classList.add('settling');
+      }
+      // 4. Cascade rope rule, subtitle, corners, and LAUNCH BOAT button (+3050ms)
+      if (stage < 4 && elapsedMs >= 3050) {
+        stage = 4;
+        overlay.classList.add('intro-stage-cascade');
+        corners?.classList.remove('intro-corners-hidden');
+      }
+      // 5. Finalize: strip intro classes & remove curtain so DOM matches resting main screen exactly (+4150ms)
+      if (elapsedMs >= 4150) {
+        this.finishTitleSplashIntro(false);
+        return;
+      }
+
+      const rafId = window.requestAnimationFrame(tick);
+      this.introTimers = [rafId];
+    };
+
+    const rafId = window.requestAnimationFrame(tick);
+    this.introTimers = [rafId];
+  }
+
+  private finishTitleSplashIntro(immediate: boolean): void {
+    this.clearIntroTimers();
+    this.introActive = false;
+
+    const overlay = this.root.querySelector('#title-overlay') as HTMLElement | null;
+    const curtain = this.root.querySelector('#title-splash-curtain') as HTMLElement | null;
+    const corners = this.root.querySelector('.gui-frame-corners') as HTMLElement | null;
+
+    corners?.classList.remove('intro-corners-hidden');
+    if (overlay) {
+      overlay.style.visibility = '';
+      overlay.classList.remove(
+        'intro-active',
+        'intro-stage-dark',
+        'intro-stage-emerge',
+        'intro-stage-gleam',
+        'intro-stage-settle',
+        'intro-stage-cascade'
+      );
+      overlay.style.removeProperty('--p-dx');
+      overlay.style.removeProperty('--p-dy');
+      overlay.style.removeProperty('--p-scale');
+      overlay.style.removeProperty('--w-dx');
+      overlay.style.removeProperty('--w-dy');
+      overlay.style.removeProperty('--w-scale');
+    }
+
+    if (curtain) {
+      if (immediate) {
+        curtain.classList.add('skip-fade');
+        window.setTimeout(() => curtain.remove(), 300);
+      } else {
+        curtain.remove();
+      }
+    }
+  }
+
   private rebuildDom(s: HUDState): void {
+    this.clearIntroTimers();
+    if (s.phase !== 'title') {
+      this.introActive = false;
+    }
+
     if (s.phase === 'title') {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const shouldPlayIntro = !this.hasPlayedTitleIntro && !reducedMotion;
+
       this.root.innerHTML = `
-        <div class="gui-frame-corners" aria-hidden="true">
+        <div class="gui-frame-corners ${shouldPlayIntro ? 'intro-corners-hidden' : ''}" aria-hidden="true">
           <div class="gui-corner tl">${CORNER_SVG}</div>
           <div class="gui-corner tr">${CORNER_SVG}</div>
           <div class="gui-corner bl">${CORNER_SVG}</div>
           <div class="gui-corner br">${CORNER_SVG}</div>
         </div>
-        <div class="title-overlay">
+        ${
+          shouldPlayIntro
+            ? `<div id="title-splash-curtain" class="splash-curtain" aria-hidden="true">
+                 <div class="splash-aura"></div>
+                 <div class="splash-rays"></div>
+                 <div class="splash-ring"></div>
+               </div>`
+            : ''
+        }
+        <div id="title-overlay" class="title-overlay" ${shouldPlayIntro ? 'style="visibility:hidden;"' : ''}>
           <div class="title-brand">
             <div class="title-portrait-row">
               <img src="./textures/angus_caricature.png" alt="Captain Angus caricature portrait" class="title-angus-portrait" />
-              <div>
+              <div class="title-wordmark">
                 <div class="title-eyebrow">Wolastoq · Fredericton, NB</div>
                 <h1 class="title-heading">ANGUS<br/>ANGLING</h1>
               </div>
@@ -345,6 +544,10 @@ export class HUD {
           </div>
         </div>
       `;
+
+      if (shouldPlayIntro) {
+        this.startTitleSplashIntro();
+      }
       return;
     }
 
