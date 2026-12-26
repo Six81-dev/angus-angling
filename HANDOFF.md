@@ -1,6 +1,6 @@
 # Angus Angling: handoff
 
-Last updated: 2026-12-25, during the lure scale and locations round (branch `scale-and-locations`). The visual overhaul before it was PR #1.
+Last updated: 2026-12-25, after the lure detail round. Before it: PR #1 (visual overhaul) and PR #2 (lure scale and locations).
 
 Live site: https://six81-dev.github.io/angus-angling/ (GitHub Actions deploys every push to `main`)
 
@@ -16,7 +16,7 @@ npm run build    # type check + production build
 | --- | --- |
 | Boat (matched to the real Lowe) | Done |
 | Six fish species | Done |
-| Lures | True to scale with the fish; two small lures added (marabou jig, inline spinner). Bucktail and bottom rig models still barely touched |
+| Lures | True to scale with the fish; two small lures added (marabou jig, inline spinner). Worm rig rebuilt; bucktail, jig and spinner have real hair strands |
 | Bite size | Done: fish ignore lures too big for their mouth |
 | Locations | Done: each has its own banks, landmarks, water and riverbed |
 | Water, sky, underwater light | Done |
@@ -71,6 +71,8 @@ To change one, edit its `scene` in `spots.ts`. `Environment.applySpot()` applies
 - Fish and lures share one scale: real inches x 0.0254 x 1.25. Set a lure's size with `lengthIn`; don't scale the model by hand.
 - `biteIn` is the part a fish has to fit in its mouth, so a worm rig can be long but still easy to eat.
 - `biteFit()` returns 0 to 1 and multiplies the fish's interest. The mouth sizes per species are tuned by feel, not measured. Example: an 8" perch ignores the crankbait, bucktail, jerkbait and swimbait, and takes the jig or worm rig.
+- `createHairClump()` makes hair and feather tufts. Use it with single-sided materials that have `vertexColors: true`.
+- The worm is one skinned mesh with ten bones (`buildWorm()`). Its relaxed curl is `WORM_REST`, and the wriggle is added on top.
 - New lures reuse an existing lure's behaviour through `family`.
 
 ## Things that will bite you
@@ -120,9 +122,8 @@ In software rendering, level 3 took a bit over a quarter of the time of level 0.
 
 ## Next ideas
 
-1. Bucktail and bottom rig: rebuild to match the other lures
+1. Landed fish: hold it in hands or a net instead of floating above the deck
 2. Cathedral: tracery, buttresses, more roof detail
 3. Bridge: visible rivets, better deck
 4. Fish level of detail at a distance, to save triangles
-5. Landed fish: hold it in hands or a net instead of floating above the deck
-6. Ospreys: the birds are still very simple
+5. Ospreys: the birds are still very simple

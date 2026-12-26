@@ -47,6 +47,20 @@ const MAX_BUBBLES = 96;
  * layered silt clouds, underwater micro-bubble cavitation trail, and a dynamic
  * catenary fluorocarbon fishing line connecting rod tip to each lure's line-tie eye.
  */
+/** Relaxed curl of the worm, [pitch, yaw] per bone. */
+const WORM_REST: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [0, 0],
+  [-0.04, 0.05],
+  [-0.12, 0.1],
+  [-0.16, 0.08],
+  [-0.1, -0.06],
+  [0.06, -0.16],
+  [0.16, -0.18],
+  [0.2, -0.08],
+  [0.16, 0.1],
+];
+
 export class LureRenderer {
   public readonly group = new THREE.Group();
   public readonly lineMesh: THREE.Line | null = null;
@@ -75,7 +89,7 @@ export class LureRenderer {
   private swimbaitSegments: THREE.Group[] = [];
 
   // Bottom crawler rig assemblies
-  private wormSegments: THREE.Group[] = [];
+  private wormSegments: THREE.Bone[] = [];
   private bottomSinkerPivot!: THREE.Group;
   private siltPuffs: SiltPuffParticle[] = [];
   private siltPuffAge = 99;
@@ -908,6 +922,70 @@ export class LureRenderer {
     return geo;
   }
 
+  /**
+   * A clump of separate fine hairs in one mesh, running back along -Z. Hairs taper, fan out,
+   * and vary in length and shade, so layered clumps read as real hair instead of flat strips.
+   */
+  private createHairClump(o: {
+    length: number;
+    count: number;
+    spread: number;
+    arch: number;
+    width?: number;
+    wave?: number;
+    seed?: number;
+  }): THREE.BufferGeometry {
+    const segs = 6;
+    const width = o.width ?? 0.0036;
+    let seed = (o.seed ?? 1) * 7919;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const pos: number[] = [];
+    const nor: number[] = [];
+    const col: number[] = [];
+    const idx: number[] = [];
+    for (let s = 0; s < o.count; s++) {
+      const len = o.length * (0.68 + rand() * 0.34);
+      const dx = (rand() - 0.5) * 2 * o.spread;
+      const dy = (rand() - 0.5) * 2 * o.spread;
+      const rootX = (rand() - 0.5) * 0.014;
+      const rootY = (rand() - 0.5) * 0.008;
+      const roll = rand() * Math.PI;
+      const phase = rand() * Math.PI * 2;
+      const shade = 0.78 + rand() * 0.22;
+      const n = new THREE.Vector3((rand() - 0.5) * 1.6, 1, (rand() - 0.5) * 0.7).normalize();
+      const base = pos.length / 3;
+      for (let i = 0; i <= segs; i++) {
+        const u = i / segs;
+        const wave = Math.sin(u * 5 + phase) * (o.wave ?? 0.003) * u;
+        const x = rootX + dx * u * u + wave;
+        const y = rootY + dy * u * u + Math.sin(u * Math.PI * 0.85) * o.arch + wave * 0.6;
+        const hw = width * 0.5 * (1 - 0.88 * u * u);
+        for (const side of [-1, 1]) {
+          pos.push(x + Math.cos(roll) * hw * side, y + Math.sin(roll) * hw * side, -u * len);
+          nor.push(n.x, n.y, n.z);
+          // Darker in the packed roots, brighter toward the tips
+          const c = shade * (0.62 + 0.38 * Math.min(1, u * 1.8));
+          col.push(c, c, c);
+        }
+        if (i < segs) {
+          const a = base + i * 2;
+          // Both windings, for single-sided materials: the back must keep the same soft normal
+          idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+          idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
   // ---------------------------------------------------------------------------
   // 1. Deep-Diver Crankbait (Chartreuse Perch)
   // ---------------------------------------------------------------------------
@@ -1092,10 +1170,11 @@ export class LureRenderer {
       roughness: 0.08,
       clearcoat: 0.9,
       clearcoatRoughness: 0.05,
-      emissive: '#475569',
+      emissive: '#8fa3b8',
+      emissiveMap: this.hammeredBumpTex, // keeps the dimples visible during the flash
       emissiveIntensity: 0.22,
       bumpMap: this.hammeredBumpTex,
-      bumpScale: 0.0032,
+      bumpScale: 1.6,
       side: THREE.DoubleSide,
     });
 
@@ -1235,22 +1314,22 @@ export class LureRenderer {
     this.bucktailTufts = [];
 
     const whiteHairMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       color: '#f8fafc',
       roughness: 0.72,
       metalness: 0.04,
-      side: THREE.DoubleSide,
     });
     const pearlHairMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       color: '#e6edf4',
       roughness: 0.68,
       metalness: 0.08,
-      side: THREE.DoubleSide,
     });
     const crimsonHairMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       color: '#c92a2a',
       roughness: 0.65,
       metalness: 0.05,
-      side: THREE.DoubleSide,
     });
     const flashSilverMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff',
@@ -1272,9 +1351,13 @@ export class LureRenderer {
       side: THREE.DoubleSide,
     });
 
-    const outerTuftGeo = this.createBucktailTuftGeometry(0.285, 0.036, 0.022, 0.35);
-    const innerTuftGeo = this.createBucktailTuftGeometry(0.225, 0.028, 0.015, -0.25);
-    const flashStrandGeo = this.createBucktailTuftGeometry(0.325, 0.0085, 0.028, 1.35);
+    const outerTuftGeos = [1, 2, 3].map((seed) =>
+      this.createHairClump({ length: 0.3, count: 22, spread: 0.032, arch: 0.02, width: 0.0046, seed })
+    );
+    const innerTuftGeos = [4, 5].map((seed) =>
+      this.createHairClump({ length: 0.24, count: 20, spread: 0.026, arch: 0.014, width: 0.0046, seed })
+    );
+    const flashStrandGeo = this.createBucktailTuftGeometry(0.325, 0.005, 0.028, 2.6);
 
     // Outer white bucktail veil (22 tufts)
     for (let i = 0; i < 22; i++) {
@@ -1282,7 +1365,7 @@ export class LureRenderer {
       const flare = 0.28 + (i % 2) * 0.05;
       const pivot = new THREE.Group();
       pivot.rotation.z = a;
-      const holder = new THREE.Mesh(outerTuftGeo, i % 3 === 0 ? pearlHairMat : whiteHairMat);
+      const holder = new THREE.Mesh(outerTuftGeos[i % 3], i % 3 === 0 ? pearlHairMat : whiteHairMat);
       holder.position.y = 0.022;
       holder.rotation.x = flare;
       pivot.add(holder);
@@ -1296,7 +1379,7 @@ export class LureRenderer {
       const pivot = new THREE.Group();
       pivot.rotation.z = a;
       const flare = 0.14 + (i % 3) * 0.04;
-      const holder = new THREE.Mesh(innerTuftGeo, pearlHairMat);
+      const holder = new THREE.Mesh(innerTuftGeos[i % 2], pearlHairMat);
       holder.position.y = 0.014;
       holder.rotation.x = flare;
       pivot.add(holder);
@@ -1310,7 +1393,7 @@ export class LureRenderer {
       const pivot = new THREE.Group();
       pivot.rotation.z = a;
       const flare = 0.31 + (i % 2) * 0.04;
-      const holder = new THREE.Mesh(innerTuftGeo, crimsonHairMat);
+      const holder = new THREE.Mesh(innerTuftGeos[i % 2], crimsonHairMat);
       holder.position.y = 0.025;
       holder.rotation.x = flare;
       holder.scale.set(0.95, 1.0, 0.92);
@@ -1340,9 +1423,9 @@ export class LureRenderer {
     rearRing.position.set(0, 0, -0.214);
     g.add(rearRing);
 
-    const h = this.createTrebleHook(0.98, stainlessMat);
-    h.position.set(0, -0.004, -0.224);
-    h.rotation.x = -0.35;
+    const h = this.createTrebleHook(1.95, stainlessMat);
+    h.position.set(0, -0.003, -0.226);
+    h.rotation.x = Math.PI / 2 - 0.12;
     g.add(h);
 
     g.scale.setScalar(0.9);
@@ -1707,21 +1790,11 @@ export class LureRenderer {
       ior: 1.56,
     });
 
-    const wormTex = createLureTexture('bottom-rig');
-    const wormBodyMat = new THREE.MeshPhysicalMaterial({
-      map: wormTex,
-      color: '#9c5a46',
-      roughness: 0.32,
-      metalness: 0.05,
-      clearcoat: 0.78,
-      clearcoatRoughness: 0.16,
-    });
-    const wormClitellumMat = new THREE.MeshPhysicalMaterial({
-      color: '#a5664f',
-      roughness: 0.28,
-      metalness: 0.04,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.14,
+    const wormMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      clearcoat: 0.7,
+      clearcoatRoughness: 0.22,
     });
 
     // Top barrel swivel linking main line -> clacker bead -> sinker drop & leader
@@ -1747,7 +1820,7 @@ export class LureRenderer {
     g.add(topEye);
 
     // Faceted glowing ruby red glass clacker bead sitting ahead of swivel
-    const clackerBead = new THREE.Mesh(new THREE.IcosahedronGeometry(0.021, 1), rubyGlassMat);
+    const clackerBead = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 20, 16), rubyGlassMat);
     clackerBead.position.set(0, 0.014, 0.128);
     g.add(clackerBead);
 
@@ -1780,7 +1853,9 @@ export class LureRenderer {
       new THREE.Vector2(0.001, 0.006),
     ];
     const bellMesh = new THREE.Mesh(new THREE.LatheGeometry(bellProfile, 30), brassMat);
-    bellMesh.position.y = -0.056;
+    bellMesh.position.y = -0.053;
+    // About half an inch tall beside a 3.5 inch worm
+    bellMesh.scale.set(0.46, 0.6, 0.46);
     this.bottomSinkerPivot.add(bellMesh);
 
     g.add(this.bottomSinkerPivot);
@@ -1799,79 +1874,30 @@ export class LureRenderer {
     });
     g.add(new THREE.Mesh(new THREE.TubeGeometry(leaderCurve, 14, 0.0024, 6, false), leaderMat));
 
-    // Baitholder hook with reverse shank baitkeeper barbs threaded into worm head
-    const baitEye = this.createWireLoop(0.0075, 0.0020, darkMetalMat);
-    baitEye.position.set(0, 0.012, 0.052);
+    // Hook: eye ahead of the worm's head, shank hidden inside it, bend and point out below
+    const baitEye = this.createWireLoop(0.0075, 0.0022, darkMetalMat);
+    baitEye.position.set(0, 0.011, 0.058);
     g.add(baitEye);
-
     const baitCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.012, 0.048),
-      new THREE.Vector3(0, 0.009, 0.005),
-      new THREE.Vector3(0, -0.002, -0.018),
-      new THREE.Vector3(0, -0.025, -0.022),
-      new THREE.Vector3(0, -0.036, -0.002),
-      new THREE.Vector3(0, -0.030, 0.022),
+      new THREE.Vector3(0, 0.011, 0.052),
+      new THREE.Vector3(0, 0.01, 0.0),
+      new THREE.Vector3(0, 0.006, -0.042),
+      new THREE.Vector3(0, -0.012, -0.066),
+      new THREE.Vector3(0, -0.038, -0.066),
+      new THREE.Vector3(0, -0.053, -0.044),
+      new THREE.Vector3(0, -0.05, -0.014),
     ]);
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(baitCurve, 18, 0.0032, 7, false), darkMetalMat));
-
-    // Two tiny reverse baitkeeper slices on the hook shank
-    for (const zSlice of [0.032, 0.016]) {
-      const slice = new THREE.Mesh(new THREE.ConeGeometry(0.0022, 0.009, 5), darkMetalMat);
-      slice.position.set(0, 0.014, zSlice);
-      slice.rotation.x = Math.PI * 0.35;
-      g.add(slice);
-    }
-    const baitTip = new THREE.Mesh(new THREE.ConeGeometry(0.0032, 0.014, 6), darkMetalMat);
-    baitTip.position.set(0, -0.025, 0.028);
-    baitTip.rotation.x = Math.PI * 0.42;
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(baitCurve, 40, 0.0034, 8, false), darkMetalMat));
+    const baitTip = new THREE.Mesh(new THREE.ConeGeometry(0.0035, 0.02, 8), darkMetalMat);
+    baitTip.position.set(0, -0.0475, -0.005);
+    baitTip.rotation.x = Math.PI / 2 - 0.2;
     g.add(baitTip);
+    const barb = new THREE.Mesh(new THREE.ConeGeometry(0.0018, 0.012, 6), darkMetalMat);
+    barb.position.set(0, -0.0445, -0.021);
+    barb.rotation.x = -Math.PI / 2 - 0.5;
+    g.add(barb);
 
-    // 10-segment organically wriggling segmented nightcrawler (chained hierarchy!)
-    const segRadii = [0.020, 0.023, 0.024, 0.0275, 0.0268, 0.0225, 0.0205, 0.018, 0.015, 0.012];
-    const segLen = 0.044;
-    this.wormSegments = [];
-
-    let parent: THREE.Group = g;
-    for (let i = 0; i < 10; i++) {
-      const segGroup = new THREE.Group();
-      if (i === 0) {
-        segGroup.position.set(0, 0.010, 0.042);
-      } else {
-        segGroup.position.set(0, 0, -segLen * 0.90);
-      }
-
-      const r = segRadii[i];
-      const isClitellum = i === 3 || i === 4;
-      const isTail = i === 9;
-
-      // Lathe-sculpted ringed segment with organic rounded joints so bends never expose seams
-      const prof: THREE.Vector2[] = [
-        new THREE.Vector2(r * 0.45, -segLen * 0.56),
-        new THREE.Vector2(r * 0.88, -segLen * 0.44),
-        new THREE.Vector2(r * 0.96, -segLen * 0.25),
-        new THREE.Vector2(r * (isClitellum ? 1.03 : 0.90), -segLen * 0.14),
-        new THREE.Vector2(r * 1.02, 0.0),
-        new THREE.Vector2(r * (isClitellum ? 1.03 : 0.90), segLen * 0.14),
-        new THREE.Vector2(r * 0.96, segLen * 0.25),
-        new THREE.Vector2(r * 0.88, segLen * 0.44),
-        new THREE.Vector2(r * 0.45, segLen * 0.56),
-      ];
-      const segGeo = new THREE.LatheGeometry(prof, 18);
-      segGeo.rotateX(Math.PI / 2);
-      segGeo.translate(0, 0, -segLen * 0.45);
-      const mesh = new THREE.Mesh(segGeo, isClitellum ? wormClitellumMat : wormBodyMat);
-      if (isTail) {
-        // Flattened paddle-like nightcrawler tail tip
-        mesh.scale.set(1.22, 0.62, 1.25);
-      } else {
-        mesh.scale.set(1.0, 0.92, 1.0);
-      }
-      segGroup.add(mesh);
-
-      parent.add(segGroup);
-      this.wormSegments.push(segGroup);
-      parent = segGroup;
-    }
+    this.buildWorm(g, wormMat);
 
     g.scale.setScalar(0.9);
     return g;
@@ -1925,9 +1951,91 @@ export class LureRenderer {
    */
   private scaleToTrueSize(): void {
     for (const [id, model] of Object.entries(this.lureModels) as [LureId, THREE.Group][]) {
+      model.updateMatrixWorld(true); // the worm is measured through its bones
       const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
       model.scale.multiplyScalar((LURES[id].lengthIn * 0.0254 * 1.25) / size.z);
     }
+  }
+
+  /** One continuous ringed nightcrawler, bent by a chain of ten bones. */
+  private buildWorm(parent: THREE.Group, mat: THREE.Material): void {
+    const boneCount = 10;
+    const step = 0.0396;
+    const length = step * boneCount;
+    const rings = 64;
+    const rows = rings * 4;
+    const cols = 18;
+
+    // Radius along the body, head to tail
+    const radius = (u: number): number => {
+      const head = Math.sqrt(Math.min(1, u / 0.045));
+      const tail = Math.sqrt(Math.max(0, Math.min(1, (1 - u) / 0.09)));
+      return (0.0215 - u * 0.0085) * (0.6 + 0.4 * head) * Math.sqrt(head) * tail;
+    };
+    const bump = (u: number, a: number, b: number): number =>
+      THREE.MathUtils.smoothstep(u, a, a + 0.018) * (1 - THREE.MathUtils.smoothstep(u, b - 0.018, b));
+
+    const back = new THREE.Color('#5e2a2b');
+    const belly = new THREE.Color('#b87a70');
+    const band = new THREE.Color('#b5705f');
+    const c = new THREE.Color();
+    const pos: number[] = [];
+    const col: number[] = [];
+    const skinIndex: number[] = [];
+    const skinWeight: number[] = [];
+    const idx: number[] = [];
+    for (let i = 0; i <= rows; i++) {
+      const u = i / rows;
+      const saddle = bump(u, 0.27, 0.4);
+      const groove = Math.pow(0.5 - 0.5 * Math.cos((i / 4) * Math.PI * 2), 2);
+      const ringDepth = 0.04 * (1 - saddle * 0.75);
+      const r = radius(u) * (1 + saddle * 0.1) * (1 - ringDepth * groove);
+      // Real worms flatten toward the tail
+      const flat = 0.94 - 0.24 * THREE.MathUtils.smoothstep(u, 0.7, 1);
+      const f = THREE.MathUtils.clamp(u * boneCount - 0.5, 0, boneCount - 1);
+      const b0 = Math.floor(f);
+      const b1 = Math.min(boneCount - 1, b0 + 1);
+      for (let j = 0; j <= cols; j++) {
+        const a = (j / cols) * Math.PI * 2;
+        const up = Math.sin(a);
+        pos.push(Math.cos(a) * r, up * r * flat, -u * length);
+        c.copy(belly).lerp(back, THREE.MathUtils.smoothstep(up, -0.75, 0.55));
+        c.lerp(band, saddle * 0.7);
+        c.multiplyScalar((1 - groove * 0.15) * (u < 0.06 ? 0.85 : 1));
+        col.push(c.r, c.g, c.b);
+        skinIndex.push(b0, b1, 0, 0);
+        skinWeight.push(1 - (f - b0), f - b0, 0, 0);
+        if (i < rows && j < cols) {
+          const k = i * (cols + 1) + j;
+          idx.push(k, k + cols + 1, k + 1, k + 1, k + cols + 1, k + cols + 2);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndex, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeight, 4));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+
+    this.wormSegments = [];
+    for (let i = 0; i < boneCount; i++) {
+      const bone = new THREE.Bone();
+      if (i > 0) {
+        bone.position.z = -step;
+        this.wormSegments[i - 1].add(bone);
+      }
+      this.wormSegments.push(bone);
+    }
+    const worm = new THREE.SkinnedMesh(geo, mat);
+    worm.position.set(0, 0.01, 0.046);
+    worm.frustumCulled = false; // bends outside its rest bounds
+    worm.add(this.wormSegments[0]);
+    parent.add(worm);
+    parent.updateMatrixWorld(true);
+    worm.bind(new THREE.Skeleton(this.wormSegments));
+    this.wormSegments.forEach((bone, i) => bone.rotation.set(WORM_REST[i][0], WORM_REST[i][1], 0));
   }
 
   private buildMarabouJig(): THREE.Group {
@@ -1971,15 +2079,17 @@ export class LureRenderer {
     collar.position.z = 0.062;
     g.add(collar);
 
-    const olive = new THREE.MeshStandardMaterial({ color: '#69713a', roughness: 0.9, side: THREE.DoubleSide });
-    const dun = new THREE.MeshStandardMaterial({ color: '#94945a', roughness: 0.9, side: THREE.DoubleSide });
-    const plume = this.createBucktailTuftGeometry(0.2, 0.034, 0.02, 0.6);
-    const hackle = this.createBucktailTuftGeometry(0.09, 0.008, 0.012, 0.3);
+    const olive = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#7f8a45', roughness: 0.9 });
+    const dun = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#b0b06c', roughness: 0.9 });
+    const plumes = [11, 12, 13].map((seed) =>
+      this.createHairClump({ length: 0.21, count: 22, spread: 0.03, arch: 0.014, width: 0.0032, wave: 0.007, seed })
+    );
+    const hackle = this.createHairClump({ length: 0.09, count: 4, spread: 0.014, arch: 0.012, width: 0.0028, seed: 14 });
     for (let i = 0; i < 26; i++) {
       const pivot = new THREE.Group();
       pivot.rotation.z = i * 2.4;
       pivot.position.z = -0.045;
-      const m = new THREE.Mesh(plume, i % 3 ? olive : dun);
+      const m = new THREE.Mesh(plumes[i % 3], i % 4 ? olive : dun);
       m.position.y = 0.006 + (i % 4) * 0.006;
       m.scale.set(0.8 + (i % 3) * 0.2, 1, 0.75 + (i % 5) * 0.08);
       pivot.add(m);
@@ -2008,7 +2118,7 @@ export class LureRenderer {
       roughness: 0.17,
       clearcoat: 0.6,
       bumpMap: this.hammeredBumpTex,
-      bumpScale: 0.0016,
+      bumpScale: 1.0,
       side: THREE.DoubleSide,
     });
     const brass = new THREE.MeshPhysicalMaterial({ color: '#c98f35', metalness: 0.95, roughness: 0.2, clearcoat: 0.4 });
@@ -2063,9 +2173,9 @@ export class LureRenderer {
     hook.rotation.x = Math.PI / 2;
     hook.position.z = -0.142;
     g.add(hook);
-    const hair = this.createBucktailTuftGeometry(0.14, 0.01, 0.012, 0.3);
-    const rust = new THREE.MeshStandardMaterial({ color: '#8f4a26', roughness: 0.85, side: THREE.DoubleSide });
-    const tip = new THREE.MeshStandardMaterial({ color: '#2c2420', roughness: 0.85, side: THREE.DoubleSide });
+    const hair = this.createHairClump({ length: 0.15, count: 9, spread: 0.02, arch: 0.01, width: 0.003, seed: 15 });
+    const rust = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#a85a30', roughness: 0.85 });
+    const tip = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#3a2f29', roughness: 0.85 });
     for (let i = 0; i < 24; i++) {
       const pivot = new THREE.Group();
       pivot.rotation.z = i * 2.4;
@@ -2287,8 +2397,8 @@ export class LureRenderer {
         const seg = this.wormSegments[i];
         const phase = time * 4.6 - i * 0.68;
         const ramp = 0.04 + (i / this.wormSegments.length) * 0.14;
-        seg.rotation.y = Math.sin(phase) * ramp;
-        seg.rotation.x = Math.cos(phase * 0.72 + 0.5) * ramp * 0.4;
+        seg.rotation.y = WORM_REST[i][1] + Math.sin(phase) * ramp;
+        seg.rotation.x = WORM_REST[i][0] + Math.cos(phase * 0.72 + 0.5) * ramp * 0.4;
       }
     }
     this.group.updateMatrixWorld(true);
@@ -2344,7 +2454,7 @@ export class LureRenderer {
         this.spinnerAssembly.rotation.z = this.bladeAngle;
         // Strobe glint intensifies whenever the concave face aligns with light/camera angles
         const strobe = Math.pow(Math.abs(Math.cos(this.bladeAngle * 2.0)), 6.0);
-        this.spinnerBladeMat.emissiveIntensity = 0.16 + strobe * (0.58 + speed * 0.55);
+        this.spinnerBladeMat.emissiveIntensity = 0.1 + strobe * (0.75 + speed * 0.7);
 
         const pulse = 1.0 + Math.sin(t * (7 + speed * 6)) * 0.11 - speed * 0.24;
         this.bucktailSkirt.scale.set(pulse, pulse, 1.0 + speed * 0.18);
@@ -2391,8 +2501,8 @@ export class LureRenderer {
           const seg = this.wormSegments[i];
           const phase = t * wFreq - i * 0.68;
           const ramp = 0.04 + (i / this.wormSegments.length) * (0.14 + twitch * 0.10);
-          seg.rotation.y = Math.sin(phase) * ramp;
-          seg.rotation.x = Math.cos(phase * 0.72 + 0.5) * ramp * 0.48;
+          seg.rotation.y = WORM_REST[i][1] + Math.sin(phase) * ramp;
+          seg.rotation.x = WORM_REST[i][0] + Math.cos(phase * 0.72 + 0.5) * ramp * 0.48;
         }
       }
     }
