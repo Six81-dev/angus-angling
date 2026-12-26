@@ -251,7 +251,8 @@ export interface HUDState {
   sonarBottomSamples: number[];
   // UI toast
   toastMessage: string | null;
-  // Fight phase, Skipper Josh live advisor & kinetic callouts
+  // Fight phase, mode, Skipper Josh live advisor & kinetic callouts
+  fightMode: FightMode;
   fishFightPhase: FishFightPhase | null;
   skipperTip: SkipperTip | null;
   skipperHasFreshTip: boolean;
@@ -259,12 +260,17 @@ export interface HUDState {
   weatherBiteNote: string;
 }
 
+export type FightMode = 'arcade' | 'realistic';
+
 export type FishFightPhase =
   | 'power-run'
   | 'surface-surge'
   | 'breach'
   | 'deep-dive'
-  | 'headshake';
+  | 'headshake'
+  | 'station-hold'
+  | 'surface-roll'
+  | 'boatside-surge';
 
 export type SkipperArt = 'portrait' | 'handoff' | 'fight' | 'helm';
 
@@ -318,4 +324,5 @@ export interface PersistenceState {
   lastSpotId: SpotId;
   lastLureId: LureId;
   lastWeather: WeatherPreset;
+  fightMode?: FightMode;
 }

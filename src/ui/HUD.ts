@@ -1,5 +1,6 @@
 import {
   ActionCallout,
+  FightMode,
   HUDState,
   LureId,
   SkipperAction,
@@ -22,6 +23,8 @@ export interface HUDCallbacks {
   onSelectLure: (id: LureId) => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
+  onSetFightMode: (mode: FightMode) => void;
+  onToggleFightMode: () => void;
   onResolveCatch: (keep: boolean) => void;
   onReelHold: (held: boolean) => void;
   onTwitch: () => void;
@@ -160,6 +163,17 @@ export class HUD {
       } else {
         this.callbacks.onSkipperAction({ label: skipperActionBtn.textContent || '', kind, value });
       }
+      return;
+    }
+    const fightModeBtn = target.closest('[data-fight-mode]') as HTMLElement | null;
+    if (fightModeBtn) {
+      this.hasPlayedTitleIntro = true;
+      this.introActive = false;
+      this.callbacks.onSetFightMode(fightModeBtn.dataset.fightMode as FightMode);
+      return;
+    }
+    if (target.closest('#btn-fight-mode')) {
+      this.callbacks.onToggleFightMode();
       return;
     }
     if (target.closest('#btn-mute')) {
@@ -367,6 +381,7 @@ export class HUD {
       state.spotId,
       state.weather,
       state.lureId,
+      state.fightMode,
       state.muted ? 1 : 0,
       this.drawer,
       state.tripleCrownCaught.join(','),
@@ -655,6 +670,13 @@ export class HUD {
             </p>
           </div>
           <div class="title-actions">
+            <div class="fight-mode-block hud-interactive" role="group" aria-label="Fight Behavior Mode">
+              <div class="fight-mode-toggle">
+                <button class="fight-mode-btn ${s.fightMode === 'arcade' ? 'active' : ''}" data-fight-mode="arcade" aria-pressed="${s.fightMode === 'arcade'}">Arcade</button>
+                <button class="fight-mode-btn ${s.fightMode === 'realistic' ? 'active' : ''}" data-fight-mode="realistic" aria-pressed="${s.fightMode === 'realistic'}">Realistic</button>
+              </div>
+              <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
+            </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
             <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon</div>
           </div>
@@ -797,6 +819,8 @@ export class HUD {
         <button id="btn-weather-cycle" class="util-btn" title="Cycle Time / Weather">${WEATHER_ICON[s.weather]} ${s.weather}</button>
         <span class="util-sep"></span>
         <button id="btn-cam-toggle" class="util-btn ${s.isUnderwater ? 'active' : ''}" title="Toggle Surface / Underwater (V)">${s.isUnderwater ? 'Dive' : 'Deck'}<span class="key-hint"> · V</span></button>
+        <span class="util-sep"></span>
+        <button id="btn-fight-mode" class="util-btn ${s.fightMode === 'realistic' ? 'mode-realistic' : ''}" title="Toggle Arcade / Realistic Fight Mode (F)"><span class="mode-label-full">${s.fightMode === 'realistic' ? 'Realistic' : 'Arcade'}</span><span class="mode-label-short">${s.fightMode === 'realistic' ? 'Real' : 'Arc'}</span><span class="key-hint"> · F</span></button>
         <span class="util-sep"></span>
         <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
         <span class="util-sep"></span>
@@ -968,15 +992,21 @@ export class HUD {
     } else if (s.phase === 'fighting') {
       const phaseTag = s.fishBreaching
         ? 'AIRBORNE'
-        : s.fishFightPhase === 'deep-dive'
-          ? 'DIVING'
-          : s.fishFightPhase === 'power-run'
-            ? 'RUNNING'
-            : s.fishFightPhase === 'surface-surge'
-              ? 'SURGING!'
-              : s.fishFightPhase === 'headshake'
-                ? 'SHAKING'
-                : 'FIGHTING';
+        : s.fishFightPhase === 'station-hold'
+          ? 'BOTTOM HOLD'
+          : s.fishFightPhase === 'surface-roll'
+            ? 'ROLLING'
+            : s.fishFightPhase === 'boatside-surge'
+              ? 'BOAT SURGE!'
+              : s.fishFightPhase === 'deep-dive'
+                ? 'DIVING'
+                : s.fishFightPhase === 'power-run'
+                  ? 'RUNNING'
+                  : s.fishFightPhase === 'surface-surge'
+                    ? 'SURGING!'
+                    : s.fishFightPhase === 'headshake'
+                      ? 'SHAKING'
+                      : 'FIGHTING';
       const badge =
         s.rodAngleQuality === 'counter'
           ? 'COUNTER ANGLE!'
@@ -1237,6 +1267,7 @@ export class HUD {
             <div class="control-row"><span>Ask Skipper Josh for a Tip</span><span class="kbd">Skipper Btn / G</span></div>
             <div class="control-row"><span>Retrieve Speed / Drag</span><span class="kbd">− / + · Scroll · Q / E</span></div>
             <div class="control-row"><span>Surface / Underwater Camera</span><span class="kbd">V</span></div>
+            <div class="control-row"><span>Arcade / Realistic Fight Mode</span><span class="kbd">F</span></div>
             <div class="control-row"><span>Quick-Select Lures</span><span class="kbd">1 – 5</span></div>
             <div class="control-row"><span>Tackle / River Spots / Log</span><span class="kbd">T / M / L</span></div>
           </div>

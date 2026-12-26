@@ -8,6 +8,7 @@ import {
   CalloutTheme,
   CameraMode,
   CatchRecord,
+  FightMode,
   FishFightPhase,
   GamePhase,
   HUDState,
@@ -74,6 +75,7 @@ export class GameEngine {
   private spotId: SpotId = 'walking-bridge';
   private weather: WeatherPreset = 'dawn';
   private lureId: LureId = 'crankbait';
+  private fightMode: FightMode = 'realistic';
 
   // Input & aiming
   private mouseNdc = new THREE.Vector2(0, 0);
@@ -293,6 +295,9 @@ export class GameEngine {
       ) {
         this.weather = data.lastWeather;
       }
+      if (data.fightMode === 'arcade' || data.fightMode === 'realistic') {
+        this.fightMode = data.fightMode;
+      }
     } catch {
       // Ignore corrupt storage
     }
@@ -307,6 +312,7 @@ export class GameEngine {
         lastSpotId: this.spotId,
         lastLureId: this.lureId,
         lastWeather: this.weather,
+        fightMode: this.fightMode,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -489,6 +495,23 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.setMuted(!this.sound.isMuted());
     this.emitHud();
+  }
+
+  public setFightMode(mode: FightMode): void {
+    if (this.fightMode === mode) return;
+    this.fightMode = mode;
+    this.persistSave();
+    this.showToast(
+      mode === 'realistic'
+        ? 'Fight Mode: Realistic — species-authentic fights'
+        : 'Fight Mode: Arcade — high-flying action',
+      3.4
+    );
+    this.emitHud();
+  }
+
+  public toggleFightMode(): void {
+    this.setFightMode(this.fightMode === 'realistic' ? 'arcade' : 'realistic');
   }
 
   public toggleCameraView(): void {
@@ -759,7 +782,7 @@ export class GameEngine {
     this.strikeWindowTimer = 0;
     this.hookedFish.state = 'fight';
     this.hookedFish.stateTimer = 0;
-    this.fishSystem.initFishFight(this.hookedFish);
+    this.fishSystem.initFishFight(this.hookedFish, this.fightMode);
     this.currentFightPhase = this.hookedFish.fightPhase;
     this.counterHoldSec = 0;
     this.tension = 0.58;
@@ -949,6 +972,8 @@ export class GameEngine {
       }
     } else if (e.code === 'KeyV') {
       this.toggleCameraView();
+    } else if (e.code === 'KeyF') {
+      this.toggleFightMode();
     } else if (e.code === 'KeyQ') {
       this.setRetrieveSpeedDelta(-0.08);
     } else if (e.code === 'KeyE') {
@@ -1313,7 +1338,23 @@ export class GameEngine {
       );
 
       // Drain stamina when holding sweet-spot tension (30%–84%), faster with counter-angle/pump!
-      const staminaBonus = (isCounterAngle ? 1.6 : 1.0) * (isLifting ? 1.25 : 1.0);
+      // In Realistic mode, pickerel & perch tire faster while sturgeon & striped bass endure longer.
+      const realisticStaminaMult =
+        this.fightMode === 'realistic'
+          ? fish.speciesId === 'pickerel'
+            ? 1.32
+            : fish.speciesId === 'perch'
+              ? 1.45
+              : fish.speciesId === 'sturgeon'
+                ? 0.78
+                : fish.speciesId === 'striped-bass'
+                  ? 0.85
+                  : fish.speciesId === 'muskie'
+                    ? 1.15
+                    : 1.0
+          : 1.0;
+      const staminaBonus =
+        (isCounterAngle ? 1.6 : 1.0) * (isLifting ? 1.25 : 1.0) * realisticStaminaMult;
       if (this.tension > 0.28 && this.tension < 0.88) {
         fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * staminaBonus * dt);
       } else if (this.tension >= 0.88) {
@@ -1365,6 +1406,7 @@ export class GameEngine {
       presentationTrigger: this.presentationTrigger,
       canStrike: this.strikeCooldown <= 0,
       weather: this.weather,
+      fightMode: this.fightMode,
       hookedFish: this.phase === 'fighting' ? this.hookedFish : null,
       tension: this.tension,
       rodSidePull: activeSidePull,
@@ -1402,7 +1444,17 @@ export class GameEngine {
           if (this.phase !== 'fighting') return;
           const prevPhase = this.currentFightPhase;
           this.currentFightPhase = nextPhase;
-          if (nextPhase === 'deep-dive') {
+          if (nextPhase === 'station-hold') {
+            if (fish.speciesId === 'sturgeon') {
+              this.pushCallout('BOTTOM HOLD!', 'dive', 'LIFT STICK TO BREAK GRIP', undefined, 2.2);
+            } else if (fish.speciesId === 'muskie') {
+              this.pushCallout('JAW CLAMPED!', 'run', 'HOLD TIGHT — HEAVY WEIGHT!', undefined, 2.0);
+            }
+          } else if (nextPhase === 'surface-roll') {
+            this.pushCallout('SURFACE ROLL!', 'breach', 'KEEP STEADY TENSION', undefined, 2.1);
+          } else if (nextPhase === 'boatside-surge') {
+            this.pushCallout('BOATSIDE SURGE!', 'run', 'EASE UP — SECOND WIND!', undefined, 2.1);
+          } else if (nextPhase === 'deep-dive') {
             this.pushCallout('DEEP DIVE!', 'dive', 'LIFT STICK TO PUMP', undefined, 2.1);
           } else if (nextPhase === 'power-run' && prevPhase !== null) {
             this.pushCallout(
@@ -1688,6 +1740,7 @@ export class GameEngine {
           : null,
       sonarBottomSamples: bottomSamples,
       toastMessage: this.toastMessage,
+      fightMode: this.fightMode,
       fishFightPhase: this.currentFightPhase,
       skipperTip: this.skipper.getTip(),
       skipperHasFreshTip: this.skipper.getHasFreshTip(),

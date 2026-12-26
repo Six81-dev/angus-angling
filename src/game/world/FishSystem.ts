@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  FightMode,
   FishAIState,
   FishFightPhase,
   LureId,
@@ -58,6 +59,8 @@ export interface ActiveFish {
   breachCooldown: number;
   breachCount: number;
   tailWalkPending: boolean;
+  boatsideSurgeCount: number;
+  isInitialHold: boolean;
 }
 
 export interface FishUpdateCallbacks {
@@ -715,18 +718,70 @@ export class FishSystem {
       breachCooldown: 1.5,
       breachCount: 0,
       tailWalkPending: false,
+      boatsideSurgeCount: 0,
+      isInitialHold: false,
     };
   }
 
-  public initFishFight(fish: ActiveFish): void {
-    fish.fightPhase = 'power-run';
+  public initFishFight(fish: ActiveFish, fightMode: FightMode = 'arcade'): void {
     fish.fightPhaseTimer = 0;
-    fish.fightPhaseDuration = 1.6 + Math.random() * 0.9;
-    fish.breachCooldown = 1.35 + Math.random() * 1.15;
     fish.breachCount = 0;
     fish.tailWalkPending = false;
     fish.breaching = false;
     fish.breachVy = 0;
+    fish.boatsideSurgeCount = 0;
+    fish.isInitialHold = false;
+
+    if (fightMode === 'arcade') {
+      fish.fightPhase = 'power-run';
+      fish.fightPhaseDuration = 1.6 + Math.random() * 0.9;
+      fish.breachCooldown = 1.35 + Math.random() * 1.15;
+      return;
+    }
+
+    // Realistic mode: species-authentic opening fight choreography
+    switch (fish.speciesId) {
+      case 'sturgeon':
+        // "Sunken log / cement block" benthic station-hold gripping riverbed with pectorals
+        fish.fightPhase = 'station-hold';
+        fish.fightPhaseDuration = 1.8 + Math.random() * 0.9;
+        fish.isInitialHold = true;
+        fish.breachCooldown = 99;
+        break;
+      case 'muskie':
+        // Heavy bony jaw clamp-down dead-weight pause before erupting
+        fish.fightPhase = 'station-hold';
+        fish.fightPhaseDuration = 0.95 + Math.random() * 0.45;
+        fish.isInitialHold = true;
+        fish.breachCooldown = 2.0 + Math.random() * 1.2;
+        break;
+      case 'perch':
+        // Immediate rapid fluttering headshakes and downward tugs
+        fish.fightPhase = 'headshake';
+        fish.fightPhaseDuration = 1.1 + Math.random() * 0.5;
+        fish.breachCooldown = 99;
+        break;
+      case 'striped-bass':
+        // Blistering down-current drag-peeling first run (+X downstream bias)
+        fish.fightPhase = 'power-run';
+        fish.runDir = 1;
+        fish.fightPhaseDuration = 2.4 + Math.random() * 1.0;
+        fish.breachCooldown = 99;
+        break;
+      case 'pickerel':
+        // Explosive short ambush sprint toward shallow cover
+        fish.fightPhase = 'power-run';
+        fish.fightPhaseDuration = 1.2 + Math.random() * 0.5;
+        fish.breachCooldown = 1.9 + Math.random() * 1.0;
+        break;
+      case 'smallmouth':
+      default:
+        // Agile opening burst priming early acrobatic leaps
+        fish.fightPhase = 'power-run';
+        fish.fightPhaseDuration = 1.35 + Math.random() * 0.7;
+        fish.breachCooldown = 1.15 + Math.random() * 0.75;
+        break;
+    }
   }
 
   public respawnFish(fish: ActiveFish): void {
@@ -858,6 +913,7 @@ export class FishSystem {
     presentationTrigger: number;
     canStrike: boolean;
     weather?: WeatherPreset;
+    fightMode?: FightMode;
     hookedFish: ActiveFish | null;
     tension: number;
     rodSidePull: number;
@@ -884,6 +940,7 @@ export class FishSystem {
       presentationTrigger,
       canStrike,
       weather = 'dawn',
+      fightMode = 'arcade',
       hookedFish,
       callbacks,
     } = params;
@@ -920,6 +977,7 @@ export class FishSystem {
           params.rodSidePull,
           params.rodLift ?? 0,
           params.isReeling,
+          fightMode,
           callbacks
         );
         continue;
@@ -1206,6 +1264,149 @@ export class FishSystem {
     callbacks.onFightPhaseChange?.(fish, phase);
   }
 
+  private computeRealisticJumpRoll(fish: ActiveFish): number {
+    switch (fish.speciesId) {
+      case 'perch':
+        // Yellow Perch virtually NEVER jump
+        return 0.0;
+      case 'striped-bass':
+        // Striped Bass are famous non-jumpers (surface boil / spent side-roll only)
+        return 0.0;
+      case 'sturgeon':
+        // Shortnose Sturgeon stay 90%+ benthic (rare heavy surface roll instead of leaping)
+        return 0.0;
+      case 'pickerel':
+        // Erratic low surface skittering / twisting breaches, cover-first instinct
+        return 0.22;
+      case 'muskie': {
+        // Strong inverse size scaling: 28–38" jump frequently; 45"+ Wolastoq giants barrel-roll deep
+        const sizeT = THREE.MathUtils.clamp((fish.lengthIn - 28) / 24, 0, 1);
+        return 0.48 * (1 - sizeT * 0.85);
+      }
+      case 'smallmouth':
+      default:
+        // Premier aerial tail-walking acrobat (slightly fewer leaps on 18–22" heavy trophies)
+        return 0.68 - THREE.MathUtils.clamp((fish.lengthIn - 18) / 6, 0, 0.42);
+    }
+  }
+
+  private transitionAfterRealisticPhase(
+    fish: ActiveFish,
+    staminaPct: number,
+    dist: number,
+    callbacks: FishUpdateCallbacks
+  ): void {
+    // 1. Spent striped bass roll silver-side-up on the surface
+    if (fish.speciesId === 'striped-bass' && staminaPct < 0.16) {
+      this.setFightPhase(fish, 'surface-roll', 2.4 + Math.random() * 0.8, callbacks);
+      return;
+    }
+
+    // 2. Boat-side "second wind" / "green at the boat" surges
+    const maxSurges =
+      fish.speciesId === 'striped-bass'
+        ? 2
+        : fish.speciesId === 'perch'
+          ? 0
+          : 1;
+    const surgeTriggerDist = fish.speciesId === 'striped-bass' ? 8.5 : 7.2;
+    if (
+      fish.boatsideSurgeCount < maxSurges &&
+      dist < surgeTriggerDist &&
+      staminaPct > 0.12 &&
+      fish.fightPhase !== 'boatside-surge'
+    ) {
+      fish.boatsideSurgeCount++;
+      fish.runDir *= Math.random() > 0.4 ? -1 : 1;
+      this.setFightPhase(
+        fish,
+        'boatside-surge',
+        fish.speciesId === 'pickerel' ? 1.15 + Math.random() * 0.45 : 1.5 + Math.random() * 0.7,
+        callbacks
+      );
+      return;
+    }
+
+    // 3. Species-specific jump roll (zero +0.18 floor!)
+    const jumpChance = this.computeRealisticJumpRoll(fish);
+    if (
+      jumpChance > 0 &&
+      fish.breachCooldown <= 0 &&
+      staminaPct > 0.16 &&
+      dist > 4.5 &&
+      dist < 30 &&
+      Math.random() < jumpChance
+    ) {
+      this.setFightPhase(fish, 'surface-surge', 0.7, callbacks);
+      return;
+    }
+
+    // 4. Heavy surface-roll alternative for giant muskies (45"+) and shallow-lifted sturgeon
+    if (fish.speciesId === 'muskie' && fish.lengthIn >= 43 && staminaPct > 0.15 && Math.random() < 0.28) {
+      this.setFightPhase(fish, 'surface-roll', 1.8 + Math.random() * 0.7, callbacks);
+      return;
+    }
+    if (fish.speciesId === 'sturgeon' && fish.position.y > -2.0 && Math.random() < 0.06) {
+      this.setFightPhase(fish, 'surface-roll', 1.6 + Math.random() * 0.6, callbacks);
+      return;
+    }
+
+    // 5. Authentic non-jump phase selection per species
+    const roll = Math.random();
+    if (fish.speciesId === 'sturgeon') {
+      if (roll < 0.34) {
+        this.setFightPhase(fish, 'station-hold', 1.6 + Math.random() * 0.9, callbacks);
+      } else if (roll < 0.72) {
+        this.setFightPhase(fish, 'deep-dive', 1.9 + Math.random() * 0.9, callbacks);
+      } else {
+        fish.runDir *= Math.random() > 0.45 ? -1 : 1;
+        this.setFightPhase(fish, 'power-run', 2.0 + Math.random() * 1.1, callbacks);
+      }
+    } else if (fish.speciesId === 'perch') {
+      if (roll < 0.55) {
+        this.setFightPhase(fish, 'headshake', 1.1 + Math.random() * 0.5, callbacks);
+      } else {
+        this.setFightPhase(fish, 'deep-dive', 1.2 + Math.random() * 0.5, callbacks);
+      }
+    } else if (fish.speciesId === 'striped-bass') {
+      if (roll < 0.45) {
+        fish.runDir = Math.random() > 0.3 ? 1 : -1; // bias down-current (+X)
+        this.setFightPhase(fish, 'power-run', 2.1 + Math.random() * 1.0, callbacks);
+      } else if (roll < 0.75) {
+        this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+      } else {
+        this.setFightPhase(fish, 'headshake', 1.4 + Math.random() * 0.6, callbacks);
+      }
+    } else if (fish.speciesId === 'pickerel') {
+      if (roll < 0.52) {
+        fish.runDir *= Math.random() > 0.35 ? -1 : 1;
+        this.setFightPhase(fish, 'headshake', 1.1 + Math.random() * 0.55, callbacks);
+      } else {
+        fish.runDir *= -1;
+        this.setFightPhase(fish, 'power-run', 1.15 + Math.random() * 0.55, callbacks);
+      }
+    } else if (fish.speciesId === 'muskie') {
+      if (roll < 0.35) {
+        this.setFightPhase(fish, 'headshake', 1.5 + Math.random() * 0.7, callbacks);
+      } else if (roll < 0.72) {
+        this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+      } else {
+        fish.runDir *= Math.random() > 0.4 ? -1 : 1;
+        this.setFightPhase(fish, 'power-run', 1.5 + Math.random() * 0.8, callbacks);
+      }
+    } else {
+      // smallmouth
+      if (roll < 0.42) {
+        fish.runDir *= Math.random() > 0.35 ? -1 : 1;
+        this.setFightPhase(fish, 'power-run', 1.6 + Math.random() * 0.8, callbacks);
+      } else if (roll < 0.74) {
+        this.setFightPhase(fish, 'deep-dive', 1.5 + Math.random() * 0.7, callbacks);
+      } else {
+        this.setFightPhase(fish, 'headshake', 1.3 + Math.random() * 0.6, callbacks);
+      }
+    }
+  }
+
   private updateFightFish(
     fish: ActiveFish,
     dt: number,
@@ -1213,6 +1414,7 @@ export class FishSystem {
     rodSidePull: number,
     rodLift: number,
     isReeling: boolean,
+    fightMode: FightMode,
     callbacks: FishUpdateCallbacks
   ): void {
     const spec = SPECIES[fish.speciesId];
@@ -1221,11 +1423,11 @@ export class FishSystem {
     const dist = Math.hypot(toBoat.x, toBoat.z);
     const bottomY = getRiverbedHeight(fish.position.x, fish.position.z, this.spot.id);
     const staminaPct = Math.max(0, fish.stamina / fish.maxStamina);
+    const isRealistic = fightMode === 'realistic';
 
     fish.fightPhaseTimer += dt;
     fish.breachCooldown = Math.max(0, fish.breachCooldown - dt);
 
-    // Phase-driven action choreography: power-run -> surface-surge -> breach (with tail-walk) -> deep-dive -> headshake
     const counterFactor = rodSidePull * fish.runDir > 0.25 ? 0.56 : 1.0;
     const baseRun = spec.fightPower * (0.42 + staminaPct * 0.85) * counterFactor;
     let runStrength = baseRun;
@@ -1252,20 +1454,24 @@ export class FishSystem {
       pullTowardBoat *= 0.6;
 
       if (fish.position.y <= -0.18 && fish.breachVy < 0) {
-        callbacks.onSplash(fish.position.x, fish.position.z, 1.55);
+        callbacks.onSplash(fish.position.x, fish.position.z, fish.speciesId === 'pickerel' ? 1.1 : 1.55);
         callbacks.onBubbles?.(fish.position, 24, 0.75);
 
         if (fish.tailWalkPending && staminaPct > 0.14) {
           fish.tailWalkPending = false;
           fish.position.y = -0.14;
-          fish.breachVy = 4.2 + Math.random() * 0.9;
+          fish.breachVy = fish.speciesId === 'pickerel' ? 3.2 + Math.random() * 0.6 : 4.2 + Math.random() * 0.9;
           fish.runDir *= Math.random() > 0.45 ? -1 : 1;
           callbacks.onTailWalk?.(fish);
           callbacks.onSplash(fish.position.x, fish.position.z, 1.35);
         } else {
           fish.position.y = -0.62;
           fish.breaching = false;
-          this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+          if (isRealistic && fish.speciesId === 'pickerel') {
+            this.setFightPhase(fish, 'headshake', 1.2 + Math.random() * 0.5, callbacks);
+          } else {
+            this.setFightPhase(fish, 'deep-dive', 1.8 + Math.random() * 0.8, callbacks);
+          }
         }
       }
     } else if (fish.fightPhase === 'surface-surge') {
@@ -1281,29 +1487,116 @@ export class FishSystem {
       }
       if (fish.position.y >= -0.42 || fish.fightPhaseTimer >= 0.65) {
         fish.breaching = true;
-        fish.breachVy = 5.9 + Math.random() * 1.7;
+        if (isRealistic) {
+          if (fish.speciesId === 'pickerel') {
+            // Low erratic twisting surface skitter
+            fish.breachVy = 3.7 + Math.random() * 0.9;
+            fish.tailWalkPending = Math.random() < 0.28;
+          } else if (fish.speciesId === 'muskie') {
+            // Heavy gill-rattling leap (mid-size muskies)
+            fish.breachVy = 4.9 + Math.random() * 1.0;
+            fish.tailWalkPending = Math.random() < 0.18;
+          } else {
+            // Smallmouth premier aerial tail-walking leap
+            fish.breachVy = 5.7 + Math.random() * 1.4;
+            fish.tailWalkPending = Math.random() < 0.42;
+          }
+        } else {
+          // Original Arcade leap math preserved verbatim
+          fish.breachVy = 5.9 + Math.random() * 1.7;
+          const canTailWalk =
+            fish.speciesId === 'smallmouth' ||
+            fish.speciesId === 'muskie' ||
+            fish.speciesId === 'pickerel';
+          fish.tailWalkPending = canTailWalk && Math.random() < 0.38;
+        }
         fish.breachCount++;
-        fish.breachCooldown = 2.8 + Math.random() * 2.2;
-        const canTailWalk =
-          fish.speciesId === 'smallmouth' ||
-          fish.speciesId === 'muskie' ||
-          fish.speciesId === 'pickerel';
-        fish.tailWalkPending = canTailWalk && Math.random() < 0.38;
+        fish.breachCooldown = isRealistic
+          ? 3.4 + Math.random() * 2.4
+          : 2.8 + Math.random() * 2.2;
         this.setFightPhase(fish, 'breach', 2.0, callbacks);
         callbacks.onBreach(fish);
-        callbacks.onSplash(fish.position.x, fish.position.z, 1.45);
+        callbacks.onSplash(fish.position.x, fish.position.z, fish.speciesId === 'pickerel' ? 1.05 : 1.45);
+      }
+    } else if (fish.fightPhase === 'station-hold') {
+      // Realistic benthic station-hold (sturgeon) or dead-weight jaw clamp (muskie opening)
+      if (rodLift > 0.25) {
+        fish.fightPhaseTimer += dt * 1.2; // lifting rod breaks bottom grip 2.2× faster total
+      }
+      runStrength = baseRun * 0.22;
+      pullTowardBoat = isReeling
+        ? (rodLift > 0.25 ? 0.95 + liftPump * 0.9 : 0.25)
+        : -0.08;
+      const holdY =
+        fish.speciesId === 'sturgeon'
+          ? Math.min(-0.9, bottomY + 0.38 + liftPump * 0.6)
+          : THREE.MathUtils.clamp(fish.position.y + (liftPump * 0.45 - 0.15) * dt, bottomY + 0.55, -0.95);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, holdY, Math.min(1, dt * 3.0));
+      if (Math.random() < dt * 6) {
+        callbacks.onBubbles?.(fish.position, 2, 0.3);
+      }
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        fish.isInitialHold = false;
+        if (fish.speciesId === 'muskie') {
+          this.setFightPhase(fish, 'headshake', 1.4 + Math.random() * 0.6, callbacks);
+        } else {
+          fish.runDir = Math.random() > 0.35 ? 1 : -1;
+          this.setFightPhase(fish, 'power-run', 2.2 + Math.random() * 1.1, callbacks);
+        }
+      }
+    } else if (fish.fightPhase === 'surface-roll') {
+      // Heavy barrel-rolling (big muskie / sturgeon) or spent silver-flank surface roll (striped bass)
+      runStrength = baseRun * (fish.speciesId === 'striped-bass' && staminaPct < 0.16 ? 0.28 : 0.65);
+      pullTowardBoat *= fish.speciesId === 'striped-bass' && staminaPct < 0.16 ? 1.2 : 0.72;
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, -0.24, Math.min(1, dt * 3.8));
+      callbacks.onSurfaceChurn?.(fish.position.x, fish.position.z, 0.92);
+      if (Math.random() < dt * 2.2) {
+        callbacks.onSplash(fish.position.x, fish.position.z, 0.85);
+      }
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        if (fish.speciesId === 'striped-bass' && staminaPct < 0.16) {
+          // Stay gently rolling near the surface until netted
+          fish.fightPhaseTimer = 0;
+        } else {
+          this.setFightPhase(fish, 'deep-dive', 1.7 + Math.random() * 0.8, callbacks);
+        }
+      }
+    } else if (fish.fightPhase === 'boatside-surge') {
+      // Explosive "second wind" / "green at the boat" surge back away from the Lowe hull!
+      runStrength = baseRun * 1.7;
+      pullTowardBoat = -runStrength * 1.15;
+      const surgeTargetY =
+        fish.speciesId === 'pickerel'
+          ? THREE.MathUtils.clamp(-0.95 + liftPump * 0.4, bottomY + 0.45, -0.55)
+          : Math.min(-1.05, bottomY + 0.6);
+      fish.position.y = THREE.MathUtils.lerp(fish.position.y, surgeTargetY, Math.min(1, dt * 4.5));
+      if (Math.random() < dt * 16) {
+        callbacks.onBubbles?.(fish.position, 4, 0.35);
+      }
+      if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
+        if (fish.speciesId === 'pickerel') {
+          this.setFightPhase(fish, 'headshake', 1.1 + Math.random() * 0.5, callbacks);
+        } else {
+          this.setFightPhase(fish, 'deep-dive', 1.6 + Math.random() * 0.7, callbacks);
+        }
       }
     } else if (fish.fightPhase === 'deep-dive') {
       // Sound hard toward riverbed cobble & boulders; pump Rod Stick UP to break its hold!
-      runStrength = baseRun * 0.95;
-      pullTowardBoat -= 0.45 * (rodLift > 0.25 ? 0.35 : 1.0);
+      runStrength = baseRun * (isRealistic && fish.speciesId === 'perch' ? 0.52 : 0.95);
+      if (isRealistic && fish.speciesId === 'sturgeon') {
+        pullTowardBoat -= 0.72 * (rodLift > 0.25 ? 0.35 : 1.0);
+      } else {
+        pullTowardBoat -= 0.45 * (rodLift > 0.25 ? 0.35 : 1.0);
+      }
       const diveTargetY = THREE.MathUtils.clamp(bottomY + 0.55 + liftPump * 1.35, bottomY + 0.45, -0.75);
       fish.position.y = THREE.MathUtils.lerp(fish.position.y, diveTargetY, Math.min(1, dt * 3.4));
       if (Math.random() < dt * 11) {
         callbacks.onBubbles?.(fish.position, 3, 0.32);
       }
       if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
-        if (
+        if (isRealistic) {
+          this.transitionAfterRealisticPhase(fish, staminaPct, dist, callbacks);
+        } else if (
           fish.breachCooldown <= 0 &&
           staminaPct > 0.16 &&
           dist > 4.5 &&
@@ -1317,15 +1610,26 @@ export class FishSystem {
         }
       }
     } else if (fish.fightPhase === 'headshake') {
-      // Violent side-to-side thrashing mid-water testing rod counter-angles
-      runStrength = baseRun * 1.1;
-      if (Math.random() < dt * 1.9) {
+      // Violent side-to-side thrashing testing rod counter-angles
+      runStrength = baseRun * (isRealistic && fish.speciesId === 'perch' ? 0.52 : 1.1);
+      if (Math.random() < dt * (isRealistic && fish.speciesId === 'perch' ? 3.2 : 1.9)) {
         fish.runDir *= -1;
       }
-      const targetY = THREE.MathUtils.clamp(-1.45 + liftPump * 0.9, bottomY + 0.5, -0.68);
+      const hsBaseY = isRealistic
+        ? fish.speciesId === 'perch'
+          ? Math.min(-0.9, bottomY + 0.85)
+          : fish.speciesId === 'pickerel'
+            ? THREE.MathUtils.clamp(-1.05, bottomY + 0.45, -0.65)
+            : fish.speciesId === 'striped-bass'
+              ? Math.min(-1.2, Math.max(bottomY + 0.7, -2.2))
+              : -1.45
+        : -1.45;
+      const targetY = THREE.MathUtils.clamp(hsBaseY + liftPump * 0.9, bottomY + 0.45, -0.65);
       fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, Math.min(1, dt * 2.8));
       if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
-        if (
+        if (isRealistic) {
+          this.transitionAfterRealisticPhase(fish, staminaPct, dist, callbacks);
+        } else if (
           fish.breachCooldown <= 0 &&
           staminaPct > 0.16 &&
           dist > 4.5 &&
@@ -1338,16 +1642,39 @@ export class FishSystem {
         }
       }
     } else {
-      // 'power-run': blistering lateral sprint peeling drag off the reel!
-      runStrength = baseRun * 1.65;
-      if (Math.random() < dt * 0.45) {
+      // 'power-run': lateral sprint peeling drag off the reel!
+      const speedMult = isRealistic
+        ? fish.speciesId === 'striped-bass'
+          ? 1.3
+          : fish.speciesId === 'pickerel'
+            ? 1.25
+            : fish.speciesId === 'sturgeon'
+              ? 0.65
+              : fish.speciesId === 'perch'
+                ? 0.52
+                : 1.0
+        : 1.0;
+      runStrength = baseRun * 1.65 * speedMult;
+      if (isRealistic && fish.speciesId === 'sturgeon') {
+        pullTowardBoat -= 0.45 * (rodLift > 0.25 ? 0.35 : 1.0);
+      }
+      if (Math.random() < dt * (isRealistic && fish.speciesId === 'striped-bass' ? 0.2 : 0.45)) {
         fish.runDir *= -1;
       }
       if (Math.random() < dt * 10) {
         callbacks.onBubbles?.(fish.position, 2, 0.28);
       }
-      const baseTargetY =
-        fish.speciesId === 'sturgeon'
+      const baseTargetY = isRealistic
+        ? fish.speciesId === 'sturgeon'
+          ? Math.min(-0.85, bottomY + 0.6)
+          : fish.speciesId === 'perch'
+            ? Math.min(-0.9, bottomY + 0.9)
+            : fish.speciesId === 'striped-bass'
+              ? THREE.MathUtils.clamp(-2.3 - Math.sin(fish.stateTimer * 1.1) * 0.55, bottomY + 0.65, -1.6)
+              : fish.speciesId === 'pickerel'
+                ? THREE.MathUtils.clamp(-1.15 - Math.sin(fish.stateTimer * 2.1) * 0.35, bottomY + 0.45, -0.72)
+                : THREE.MathUtils.clamp(-1.6 - Math.sin(fish.stateTimer * 1.6) * 0.65, bottomY + 0.5, -0.7)
+        : fish.speciesId === 'sturgeon'
           ? Math.min(-0.85, bottomY + 0.65)
           : dist < 8
             ? -0.95
@@ -1356,7 +1683,9 @@ export class FishSystem {
       fish.position.y = THREE.MathUtils.lerp(fish.position.y, targetY, Math.min(1, dt * 2.5));
 
       if (fish.fightPhaseTimer >= fish.fightPhaseDuration) {
-        if (
+        if (isRealistic) {
+          this.transitionAfterRealisticPhase(fish, staminaPct, dist, callbacks);
+        } else if (
           fish.breachCooldown <= 0 &&
           staminaPct > 0.16 &&
           dist > 4.5 &&
@@ -1382,17 +1711,37 @@ export class FishSystem {
       (Math.cos(lateralYaw) * runStrength * 1.35 + Math.cos(towardYaw) * pullTowardBoat) * dt;
     fish.position.z = Math.max(2.9, Math.min(44, fish.position.z));
 
+    const hsFreqMult = isRealistic && fish.speciesId === 'striped-bass' ? 0.65 : 1.0;
     const shakeMult = fish.fightPhase === 'headshake' ? 1.6 : 1.0;
     fish.headingYaw = lerpAngle(
       fish.headingYaw,
-      lateralYaw + Math.sin(fish.stateTimer * spec.headshakeFreq * shakeMult) * (fish.fightPhase === 'headshake' ? 0.52 : 0.3),
-      dt * (fish.fightPhase === 'headshake' ? 11.5 : 7.5)
+      lateralYaw +
+        Math.sin(fish.stateTimer * spec.headshakeFreq * hsFreqMult * shakeMult) *
+          (fish.fightPhase === 'headshake' ? 0.52 : fish.fightPhase === 'station-hold' ? 0.08 : 0.3),
+      dt * (fish.fightPhase === 'headshake' ? 11.5 : fish.fightPhase === 'station-hold' ? 3.2 : 7.5)
     );
-    fish.swimPhase += dt * (15 + runStrength * 6);
-    this.animateBodyUndulation(fish, fish.fightPhase === 'headshake' ? 1.85 : 1.6, 0.85);
+    fish.swimPhase += dt * (fish.fightPhase === 'station-hold' ? 7 : 15 + runStrength * 6);
+    this.animateBodyUndulation(
+      fish,
+      fish.fightPhase === 'station-hold' ? 0.55 : fish.fightPhase === 'headshake' ? 1.85 : 1.6,
+      fish.fightPhase === 'station-hold' ? 0.16 : 0.85
+    );
 
     const rig = this.rigs.get(fish.id);
     fish.mesh.position.copy(fish.position);
+
+    let rollZ = Math.sin(fish.stateTimer * (fish.fightPhase === 'headshake' ? 14 : 8)) * 0.24;
+    if (fish.breaching) {
+      rollZ = Math.sin(fish.stateTimer * 22) * 0.65;
+    } else if (fish.fightPhase === 'surface-roll') {
+      rollZ =
+        fish.speciesId === 'striped-bass' && staminaPct < 0.16
+          ? 1.15 * (fish.runDir >= 0 ? 1 : -1) // Spent silver-flank side roll
+          : fish.fightPhaseTimer * 5.2; // Heavy barrel-roll (muskie/sturgeon)
+    } else if (isRealistic && fish.speciesId === 'perch') {
+      rollZ = 0.42 * fish.runDir + Math.sin(fish.stateTimer * 16) * 0.14; // Sideways spine/gill flare drag
+    }
+
     fish.mesh.rotation.set(
       fish.breaching
         ? -fish.breachVy * 0.14
@@ -1400,11 +1749,11 @@ export class FishSystem {
           ? -0.45
           : fish.fightPhase === 'deep-dive'
             ? 0.36
-            : 0,
+            : fish.fightPhase === 'station-hold'
+              ? 0.08
+              : 0,
       fish.headingYaw + (rig ? rig.headCounterYaw : 0),
-      fish.breaching
-        ? Math.sin(fish.stateTimer * 22) * 0.65
-        : Math.sin(fish.stateTimer * (fish.fightPhase === 'headshake' ? 14 : 8)) * 0.24
+      rollZ
     );
   }
 
