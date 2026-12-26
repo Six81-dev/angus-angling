@@ -1,6 +1,6 @@
 # Angus Angling: handoff
 
-Last updated: 2026-12-25, after the visual overhaul (PR #1).
+Last updated: 2026-12-25, during the lure scale and locations round (branch `scale-and-locations`). The visual overhaul before it was PR #1.
 
 Live site: https://six81-dev.github.io/angus-angling/ (GitHub Actions deploys every push to `main`)
 
@@ -16,16 +16,20 @@ npm run build    # type check + production build
 | --- | --- |
 | Boat (matched to the real Lowe) | Done |
 | Six fish species | Done |
-| Lures | Eyes and swimbait tail redone; bucktail and bottom rig barely touched |
+| Lures | True to scale with the fish; two small lures added (marabou jig, inline spinner). Bucktail and bottom rig models still barely touched |
+| Bite size | Done: fish ignore lures too big for their mouth |
+| Locations | Done: each has its own banks, landmarks, water and riverbed |
 | Water, sky, underwater light | Done |
 | Trees, banks, distant hills | Done |
 | Post-processing and quality scaling | Done, **not yet checked on real hardware** |
-| Bridge steel, cathedral, lighthouse, town | Mostly original; now the plainest things in view |
+| Bridge, town, lighthouse, cathedral | First pass done: weathered steel and gussets, brick and clapboard buildings, lighthouse siding and windows, cathedral window surrounds |
 
 ## Check first
 
 - [ ] Frame rate on a real PC and a real phone. All testing so far used software rendering, where a full-quality frame took about 4-5x as long as before the overhaul. A graphics card will behave differently.
 - [ ] Automatic quality scaling on a slow device (see Performance).
+- [ ] Bite rates by hand. In a small simulation (6 casts per lure at two locations) every lure got bites; bucktail and inline spinner were slowest, about 1 cast in 3.
+- [ ] Underwater camera. It sits much closer now so the smaller lures can be seen.
 - [ ] A catch played by hand. The scripted run held line tension steady, drained the fish's stamina and forced the jump.
 - [ ] Portrait layout on a phone.
 
@@ -36,6 +40,11 @@ npm run build    # type check + production build
 | `src/game/world/FishAnatomy.ts` | Fish body, jaw, eyes and fins, built in code |
 | `src/game/data/fishAnatomy.json` | Fish profiles and landmarks, shared by the mesh and the skin bake |
 | `src/game/world/FishSystem.ts` | Fish assembly, fin layouts, AI and fight behaviour |
+| `src/game/data/spots.ts` | Everything that differs between locations (`scene` on each spot) |
+| `src/game/data/lures.ts` | Lures, including real length and bite size |
+| `src/game/data/biteSize.ts` | Which fish can take which lure |
+| `src/game/world/Landmarks.ts` | Town buildings, farm, dam, park |
+| `src/game/world/SurfaceDetail.ts` | Steel, clapboard, concrete and shingle textures |
 | `src/game/world/LoweBoat.ts` | The boat |
 | `src/game/world/LureRenderer.ts` | Lures, fishing line and line wake |
 | `src/game/world/Environment.ts` | Water, riverbed, banks, bridge, landmarks, weather, splashes |
@@ -46,7 +55,28 @@ npm run build    # type check + production build
 | `src/game/render/GradePass.ts` | Sun shafts, colour grade, vignette, grain |
 | `src/game/render/mergeStatic.ts` | Merges unmoving meshes that share a material |
 
+## Locations
+
+| Spot | Look |
+| --- | --- |
+| Walking Bridge | Teal water, bridge ahead, town and lighthouse behind |
+| Nashwaak Confluence | Clear green shallows, gravel bars, reeds, farm on the far bank |
+| Mactaquac Tailrace | Fast blue water with foam streaks, dam and spillway, spruce valley, big boulders |
+| The Green | Amber, silty water, rows of elms, park wall and path, cathedral |
+
+To change one, edit its `scene` in `spots.ts`. `Environment.applySpot()` applies it.
+
+## Lure and fish scale
+
+- Fish and lures share one scale: real inches x 0.0254 x 1.25. Set a lure's size with `lengthIn`; don't scale the model by hand.
+- `biteIn` is the part a fish has to fit in its mouth, so a worm rig can be long but still easy to eat.
+- `biteFit()` returns 0 to 1 and multiplies the fish's interest. The mouth sizes per species are tuned by feel, not measured. Example: an 8" perch ignores the crankbait, bucktail, jerkbait and swimbait, and takes the jig or worm rig.
+- New lures reuse an existing lure's behaviour through `family`.
+
 ## Things that will bite you
+
+- **Materials with `userData.metresPerTile`** need `applyWorldUVs(root)` run on their group, or the texture stretches.
+- **Changing weather or spot resets the haze colours.** `applyWeather()` restores the underwater set if the camera is submerged; keep that call last.
 
 - **The bow points to +Z, so starboard is -X.** The console and the navigation light colours depend on this.
 - **Changed `fishAnatomy.json`?** Re-run the fish bake, or the painted eyes, lips and gills won't line up with the mesh.
@@ -90,9 +120,9 @@ In software rendering, level 3 took a bit over a quarter of the time of level 0.
 
 ## Next ideas
 
-1. Bridge: rivets, rust and weathering on the steel, better deck and railings
-2. Town and cathedral: window frames, chimneys, roof detail, varied building shapes
-3. Lighthouse: clapboard siding and proper windows
+1. Bucktail and bottom rig: rebuild to match the other lures
+2. Cathedral: tracery, buttresses, more roof detail
+3. Bridge: visible rivets, better deck
 4. Fish level of detail at a distance, to save triangles
 5. Landed fish: hold it in hands or a net instead of floating above the deck
 6. Ospreys: the birds are still very simple

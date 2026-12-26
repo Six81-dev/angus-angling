@@ -11,6 +11,8 @@ export const waterOptics = {
   uOptTime: { value: 0 },
   uOptSunDir: { value: new THREE.Vector3(0, 1, 0) },
   uOptSunColor: { value: new THREE.Color(1, 1, 1) },
+  /** Light absorbed per metre, set by location. */
+  uOptAbsorb: { value: new THREE.Vector3(0.27, 0.155, 0.195) },
   uOptScatter: { value: new THREE.Color('#0d363a') },
   /** 1 while the camera is below the surface (fog then handles distance). */
   uOptSubmerged: { value: 0 },
@@ -22,6 +24,7 @@ export const WATER_OPTICS_GLSL = /* glsl */ `
   uniform vec3 uOptSunDir;
   uniform vec3 uOptSunColor;
   uniform vec3 uOptScatter;
+  uniform vec3 uOptAbsorb;
   uniform float uOptSubmerged;
 
   float riverCaustics(vec3 wp) {
@@ -36,7 +39,7 @@ export const WATER_OPTICS_GLSL = /* glsl */ `
   vec3 riverOptics(vec3 lit, vec3 albedo, vec3 wp, vec3 n) {
     float depth = -wp.y;
     if (depth <= 0.0) return lit;
-    const vec3 EXT = vec3(0.27, 0.155, 0.195);
+    vec3 EXT = uOptAbsorb;
     vec3 down = exp(-EXT * depth * 0.55);
     float up = clamp(n.y * 0.65 + 0.35, 0.0, 1.0);
     float focus = smoothstep(0.0, 0.7, depth) * exp(-depth * 0.13);

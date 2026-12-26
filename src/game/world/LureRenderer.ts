@@ -58,6 +58,8 @@ export class LureRenderer {
 
   // Crankbait articulated hooks
   private crankHooks: THREE.Group[] = [];
+  private smallBlade!: THREE.Group;
+  private softTails: { mesh: THREE.Object3D; phase: number; amp: number }[] = [];
 
   // Bucktail spinner animated assemblies
   private spinnerAssembly!: THREE.Group;
@@ -140,6 +142,8 @@ export class LureRenderer {
       jerkbait: new THREE.Vector3(0, -0.008, 0.238),
       swimbait: new THREE.Vector3(0, 0.065, 0.166),
       'bottom-rig': new THREE.Vector3(0, 0.024, 0.179),
+      'marabou-jig': new THREE.Vector3(0, 0.056, 0.11),
+      'inline-spinner': new THREE.Vector3(0, 0, 0.2),
     };
 
     this.lureModels = {
@@ -148,7 +152,10 @@ export class LureRenderer {
       jerkbait: this.buildJerkbait(),
       swimbait: this.buildSwimbait(),
       'bottom-rig': this.buildBottomRig(),
+      'marabou-jig': this.buildMarabouJig(),
+      'inline-spinner': this.buildInlineSpinner(),
     };
+    if (!this.previewOnly) this.scaleToTrueSize();
 
     (Object.entries(this.lureModels) as [LureId, THREE.Group][]).forEach(([id, model]) => {
       model.visible = id === this.activeLureId;
@@ -1891,7 +1898,7 @@ export class LureRenderer {
       this.group.add(sprite);
 
       const angle = (i / 9) * Math.PI * 2 + 0.3;
-      const spread = 0.14 + (i % 3) * 0.12;
+      const spread = 0.05 + (i % 3) * 0.05;
       this.siltPuffs.push({
         sprite,
         material: mat,
@@ -1900,16 +1907,180 @@ export class LureRenderer {
           0.06 + (i % 3) * 0.055,
           Math.sin(angle) * spread * 0.7 - 0.18 - (i % 2) * 0.14
         ),
-        baseScale: 0.22 + (i % 3) * 0.08,
-        maxScale: 0.72 + (i % 4) * 0.18,
+        baseScale: 0.08 + (i % 3) * 0.03,
+        maxScale: 0.3 + (i % 4) * 0.08,
         delay: (i % 3) * 0.09,
         life: 1.35 + (i % 4) * 0.25,
         rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.35 + (i % 3) * 0.22),
-        seedX: Math.cos(angle) * 0.09,
-        seedY: -0.09 + (i % 2) * 0.03,
-        seedZ: 0.14 + Math.sin(angle) * 0.07,
+        seedX: Math.cos(angle) * 0.03,
+        seedY: -0.03 + (i % 2) * 0.01,
+        seedZ: 0.05 + Math.sin(angle) * 0.03,
       });
     }
+  }
+
+  /**
+   * Models are sculpted large for detail. In the river they shrink to their real length,
+   * on the same 1.25x scale as the fish.
+   */
+  private scaleToTrueSize(): void {
+    for (const [id, model] of Object.entries(this.lureModels) as [LureId, THREE.Group][]) {
+      const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+      model.scale.multiplyScalar((LURES[id].lengthIn * 0.0254 * 1.25) / size.z);
+    }
+  }
+
+  private buildMarabouJig(): THREE.Group {
+    const g = new THREE.Group();
+    const lead = new THREE.MeshPhysicalMaterial({ color: '#6f7a34', roughness: 0.28, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.08 });
+    const hookMat = new THREE.MeshPhysicalMaterial({ color: '#8c7a4a', metalness: 0.95, roughness: 0.22 });
+    const thread = new THREE.MeshStandardMaterial({ color: '#b5862a', roughness: 0.6 });
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.037, 28, 20), lead);
+    head.scale.set(0.92, 1, 1.05);
+    head.position.z = 0.105;
+    g.add(head);
+    this.add3DEyes(g, 0.0295, 0.006, 0.12, 0.0125, this.createHolographicIrisTexture('#f6e08a', '#d9a93a'), 0.5);
+
+    const eye = this.createWireLoop(0.012, 0.0032, hookMat);
+    eye.position.set(0, 0.046, 0.11);
+    g.add(eye);
+    const hookCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0.08),
+      new THREE.Vector3(0, -0.004, -0.06),
+      new THREE.Vector3(0, 0.002, -0.125),
+      new THREE.Vector3(0, 0.035, -0.158),
+      new THREE.Vector3(0, 0.074, -0.142),
+      new THREE.Vector3(0, 0.088, -0.095),
+    ]);
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(hookCurve, 36, 0.0042, 8, false), hookMat));
+    const point = new THREE.Mesh(new THREE.ConeGeometry(0.0045, 0.026, 8), hookMat);
+    point.position.set(0, 0.0905, -0.083);
+    point.rotation.x = Math.PI / 2 - 0.15;
+    g.add(point);
+
+    // Chenille body: soft overlapping rings
+    const chenille = new THREE.MeshStandardMaterial({ color: '#c79a35', roughness: 0.95 });
+    for (let i = 0; i < 9; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0115, 8, 18), chenille);
+      ring.position.z = 0.052 - i * 0.0125;
+      g.add(ring);
+    }
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.024, 0.014, 18), thread);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.z = 0.062;
+    g.add(collar);
+
+    const olive = new THREE.MeshStandardMaterial({ color: '#69713a', roughness: 0.9, side: THREE.DoubleSide });
+    const dun = new THREE.MeshStandardMaterial({ color: '#94945a', roughness: 0.9, side: THREE.DoubleSide });
+    const plume = this.createBucktailTuftGeometry(0.2, 0.034, 0.02, 0.6);
+    const hackle = this.createBucktailTuftGeometry(0.09, 0.008, 0.012, 0.3);
+    for (let i = 0; i < 26; i++) {
+      const pivot = new THREE.Group();
+      pivot.rotation.z = i * 2.4;
+      pivot.position.z = -0.045;
+      const m = new THREE.Mesh(plume, i % 3 ? olive : dun);
+      m.position.y = 0.006 + (i % 4) * 0.006;
+      m.scale.set(0.8 + (i % 3) * 0.2, 1, 0.75 + (i % 5) * 0.08);
+      pivot.add(m);
+      g.add(pivot);
+      this.softTails.push({ mesh: m, phase: i * 0.9, amp: 0.13 });
+    }
+    for (let i = 0; i < 20; i++) {
+      const pivot = new THREE.Group();
+      pivot.rotation.z = (i / 20) * Math.PI * 2;
+      pivot.position.z = 0.058;
+      const m = new THREE.Mesh(hackle, dun);
+      m.position.y = 0.02;
+      m.rotation.x = 0.75;
+      pivot.add(m);
+      g.add(pivot);
+    }
+    return g;
+  }
+
+  private buildInlineSpinner(): THREE.Group {
+    const g = new THREE.Group();
+    const steel = new THREE.MeshPhysicalMaterial({ color: '#dfe5ea', metalness: 0.97, roughness: 0.14 });
+    const gold = new THREE.MeshPhysicalMaterial({
+      color: '#dba63a',
+      metalness: 1,
+      roughness: 0.17,
+      clearcoat: 0.6,
+      bumpMap: this.hammeredBumpTex,
+      bumpScale: 0.0016,
+      side: THREE.DoubleSide,
+    });
+    const brass = new THREE.MeshPhysicalMaterial({ color: '#c98f35', metalness: 0.95, roughness: 0.2, clearcoat: 0.4 });
+    const red = new THREE.MeshPhysicalMaterial({ color: '#a51d1d', roughness: 0.12, clearcoat: 1 });
+
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0038, 0.33, 10), steel);
+    shaft.rotation.x = Math.PI / 2;
+    shaft.position.z = 0.025;
+    g.add(shaft);
+    const eye = this.createWireLoop(0.011, 0.0034, steel);
+    eye.position.z = 0.2;
+    g.add(eye);
+
+    // Bell and stacked body, turned from brass
+    const body = new THREE.LatheGeometry(
+      [[0.004, -0.09], [0.013, -0.084], [0.019, -0.06], [0.015, -0.048], [0.021, -0.036], [0.022, -0.012], [0.016, 0], [0.019, 0.012], [0.017, 0.03], [0.009, 0.042], [0.004, 0.044]].map(
+        ([x, y]) => new THREE.Vector2(x, y)
+      ),
+      28
+    );
+    body.rotateX(Math.PI / 2);
+    g.add(new THREE.Mesh(body, brass));
+    for (const [z, r, m] of [[0.06, 0.013, red], [0.082, 0.0095, brass]] as const) {
+      const bead = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), m);
+      bead.position.z = z;
+      g.add(bead);
+    }
+
+    // French blade: a rounded oval, cupped, riding a folded clevis
+    this.smallBlade = new THREE.Group();
+    this.smallBlade.position.z = 0.112;
+    const bladeGeo = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    const bp = bladeGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < bp.count; i++) {
+      const x = bp.getX(i);
+      const z = bp.getZ(i);
+      const taper = 1 - 0.28 * z;
+      bp.setXYZ(i, x * 0.036 * taper, bp.getY(i) * 0.013, z * 0.062 - 0.062);
+    }
+    bladeGeo.computeVertexNormals();
+    const blade = new THREE.Mesh(bladeGeo, gold);
+    blade.position.y = 0.012;
+    blade.rotation.x = 0.62;
+    this.smallBlade.add(blade);
+    const clevis = new THREE.Mesh(new THREE.TorusGeometry(0.0085, 0.0026, 8, 18), steel);
+    clevis.rotation.y = Math.PI / 2;
+    clevis.position.y = 0.007;
+    this.smallBlade.add(clevis);
+    g.add(this.smallBlade);
+
+    const hook = this.createTrebleHook(0.72, steel);
+    hook.rotation.x = Math.PI / 2;
+    hook.position.z = -0.142;
+    g.add(hook);
+    const hair = this.createBucktailTuftGeometry(0.14, 0.01, 0.012, 0.3);
+    const rust = new THREE.MeshStandardMaterial({ color: '#8f4a26', roughness: 0.85, side: THREE.DoubleSide });
+    const tip = new THREE.MeshStandardMaterial({ color: '#2c2420', roughness: 0.85, side: THREE.DoubleSide });
+    for (let i = 0; i < 24; i++) {
+      const pivot = new THREE.Group();
+      pivot.rotation.z = i * 2.4;
+      pivot.position.z = -0.165;
+      const m = new THREE.Mesh(hair, i % 4 === 0 ? tip : rust);
+      m.rotation.x = 0.1 + (i % 3) * 0.05;
+      m.position.y = 0.005;
+      pivot.add(m);
+      g.add(pivot);
+      const sway = new THREE.Group();
+      sway.add(pivot);
+      g.add(sway);
+      this.softTails.push({ mesh: sway, phase: i * 0.8, amp: 0.02 });
+    }
+    return g;
   }
 
   // ---------------------------------------------------------------------------
@@ -1963,7 +2134,7 @@ export class LureRenderer {
           // Crisp Fresnel bubble rim + tiny specular catch-light dot
           float rim = smoothstep(0.24, 0.44, d) * (1.0 - smoothstep(0.45, 0.50, d));
           float core = (1.0 - smoothstep(0.0, 0.46, d)) * 0.16;
-          float glint = smoothstep(0.14, 0.02, length(uv - vec2(-0.14, -0.15))) * 0.85;
+          float glint = (1.0 - smoothstep(0.02, 0.14, length(uv - vec2(-0.14, -0.15)))) * 0.85;
           float alpha = clamp((rim * 0.72 + core + glint) * vAlpha, 0.0, 1.0);
           vec3 col = mix(vec3(0.76, 0.93, 0.99), vec3(1.0), glint * 0.9 + rim * 0.35);
           gl_FragColor = vec4(col, alpha);
@@ -1984,13 +2155,13 @@ export class LureRenderer {
     st.active = true;
     st.age = 0;
     st.life = 0.55 + Math.random() * 0.65;
-    st.baseSize = (0.018 + Math.random() * 0.024) * sizeScale;
+    st.baseSize = (0.004 + Math.random() * 0.008) * sizeScale;
     st.wobblePhase = Math.random() * Math.PI * 2;
-    st.wobbleAmp = 0.08 + Math.random() * 0.12;
+    st.wobbleAmp = 0.03 + Math.random() * 0.05;
 
-    this.bubblePositions[idx * 3] = worldPos.x + (Math.random() - 0.5) * 0.04;
-    this.bubblePositions[idx * 3 + 1] = worldPos.y + (Math.random() - 0.5) * 0.03;
-    this.bubblePositions[idx * 3 + 2] = worldPos.z + (Math.random() - 0.5) * 0.04;
+    this.bubblePositions[idx * 3] = worldPos.x + (Math.random() - 0.5) * 0.015;
+    this.bubblePositions[idx * 3 + 1] = worldPos.y + (Math.random() - 0.5) * 0.01;
+    this.bubblePositions[idx * 3 + 2] = worldPos.z + (Math.random() - 0.5) * 0.015;
 
     this.bubbleVelocities[idx].set(
       (Math.random() - 0.5) * 0.22 * speedScale,
@@ -2224,6 +2395,12 @@ export class LureRenderer {
           seg.rotation.x = Math.cos(phase * 0.72 + 0.5) * ramp * 0.48;
         }
       }
+    }
+
+    this.smallBlade.rotation.z = this.bladeAngle * 1.3;
+    for (const s of this.softTails) {
+      s.mesh.rotation.x = Math.sin(t * (5 + speed * 9) + s.phase) * s.amp * (0.6 + twitch * 1.6);
+      s.mesh.rotation.y = Math.cos(t * 4.2 + s.phase * 1.7) * s.amp * 0.8;
     }
 
     // Update world matrices so line tie & bubble emitters align accurately to the sculpted model

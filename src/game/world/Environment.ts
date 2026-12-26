@@ -8,6 +8,8 @@ import {
   createReedClump,
   createTrunk,
 } from './Foliage';
+import { Dam, buildDam, buildFarm, buildPark, buildTownBlock, createBuildingMats } from './Landmarks';
+import { applyWorldUVs, createClapboard, createShingles, createWeatheredSteel } from './SurfaceDetail';
 import { PlanarReflection } from './PlanarReflection';
 import { SKY_FRAGMENT, SKY_VERTEX } from './SkyShader';
 import { WATER_OPTICS_GLSL, enableWaterOptics, initWaterOptics, waterOptics } from './WaterOptics';
@@ -139,13 +141,17 @@ export function getWaterWaveHeight(x: number, z: number, time: number): number {
 }
 
 /** Bank profile: a steep cut at the water easing into a rolling river terrace. */
-function bankRise(dist: number, x: number, seed: number): number {
+function bankRise(dist: number, x: number, seed: number, height: number): number {
   const steep = Math.pow(dist / 15.5, 1.45) * 6.4;
   if (steep <= 6) return steep;
   const roll = Math.sin(x * 0.041 + seed) * Math.cos(dist * 0.06 + seed * 2.0) * 0.7;
   const t = 1 - Math.exp(-(steep - 6) / 9);
-  return 6 + 9 * t + roll * t * 2.0;
+  return 6 + (9 * t + roll * t * 2.0) * height;
 }
+
+/** Landmark sites used at the Nashwaak and Mactaquac. */
+const FARM = { x: -6, z: 97 };
+const DAM = { x: -66, z: 66, yaw: -0.93, fallsX: -46, fallsZ: 78 };
 
 /** World rectangle (x0, z0, width, depth) covered by the terrain mesh and its lookup maps. */
 const MAP_RECT = { x: -260, z: -130, w: 520, d: 260 };
@@ -159,7 +165,10 @@ export function getRiverbedHeight(x: number, z: number, spotId: SpotId): number 
   const s = spot.depthSeed;
 
   // River banks rise sharply beyond z < -46 (behind boat) and z > 78 (far Fredericton shore)
-  const farBankDist = z - 74;
+  const scene = spot.scene;
+  // Below the dam the valley opens out, so the station has water in front of it
+  const cove = scene.dam ? 62 * (1 - THREE.MathUtils.smoothstep(x, -72, -14)) : 0;
+  const farBankDist = z - 74 - cove;
   const nearBankDist = -42 - z;
   const baseMin = spot.minDepthM;
   const baseMax = spot.maxDepthM;
@@ -177,10 +186,10 @@ export function getRiverbedHeight(x: number, z: number, spotId: SpotId): number 
   depth += (n1 * 0.58 + n2 * 0.36 + n3) * (amp * 0.75 + 0.35);
 
   // Subtle pier scour hole near Bill Thorpe bridge piers
-  if (Math.abs(z - spot.bridgeZ) < 12) {
+  if (scene.bridge && scene.bridge.yaw === 0 && Math.abs(z - scene.bridge.z) < 12) {
     const pierMod = Math.abs(Math.sin((x + 12) * 0.085));
     if (pierMod < 0.28) {
-      depth += 1.35 * (1 - Math.abs(z - spot.bridgeZ) / 12);
+      depth += 1.35 * (1 - Math.abs(z - scene.bridge.z) / 12);
     }
   }
 
@@ -189,20 +198,26 @@ export function getRiverbedHeight(x: number, z: number, spotId: SpotId): number 
 
   // Far bank slopes smoothly up into wooded New Brunswick shore
   if (farBankDist > 0) {
-    y = Math.max(y, -depth + bankRise(farBankDist, x, s));
-  } else if (z > 58) {
-    const t = (z - 58) / 16;
+    y = Math.max(y, -depth + bankRise(farBankDist, x, s, scene.bankHeight));
+  } else if (z - cove > 58) {
+    const t = (z - cove - 58) / 16;
     y = THREE.MathUtils.lerp(y, -0.8, t * t);
   }
 
   // Near bank behind the boat
   if (nearBankDist > 0) {
-    y = Math.max(y, -depth + bankRise(nearBankDist, x, s + 5.1));
+    y = Math.max(y, -depth + bankRise(nearBankDist, x, s + 5.1, scene.bankHeight));
   } else if (z < -26) {
     const t = (-26 - z) / 16;
     y = THREE.MathUtils.lerp(y, -0.9, t * t);
   }
 
+  for (const b of scene.bars) {
+    const q = ((x - b.x) / b.rx) ** 2 + ((z - b.z) / b.rz) ** 2;
+    if (q > 5) continue;
+    const ragged = Math.sin(x * 0.5 + b.z) * 0.12 + Math.sin(z * 0.9 + x * 0.21) * 0.1;
+    y = Math.max(y, THREE.MathUtils.lerp(y, b.top + ragged, Math.exp(-q * q * 0.9)));
+  }
   return y;
 }
 
@@ -718,6 +733,14 @@ export class Environment {
   private weedUniforms: WeedUniforms;
   private foliageUniforms!: Record<string, THREE.IUniform>;
 
+  private submerged = false;
+  private farmGroup = new THREE.Group();
+  private damGroup = new THREE.Group();
+  private parkGroup = new THREE.Group();
+  private damWater: THREE.MeshStandardMaterial | null = null;
+  private ridges!: THREE.Mesh;
+  private elmTrunkGeo!: THREE.BufferGeometry;
+  private elmCrownGeo!: THREE.BufferGeometry;
   private bridgeGroup = new THREE.Group();
   private bridgeLampMaterials: THREE.MeshStandardMaterial[] = [];
   private cathedralGroup = new THREE.Group();
@@ -880,7 +903,31 @@ export class Environment {
     this.buildRiverOspreys();
     this.buildDistantRidges();
 
-    for (const g of [this.bridgeGroup, this.cathedralGroup, this.lighthouseGroup]) mergeStatic(g);
+    this.farmGroup.add(buildFarm());
+    const dam: Dam = buildDam(getWaterNormalTexture());
+    this.damGroup.add(dam.group);
+    this.damWater = dam.water;
+    this.parkGroup.add(
+      buildPark(
+        (x) => findBankZ(x, 1.3, 70, 0.25, 80, 'the-green'),
+        (x, z) => getRiverbedHeight(x, z, 'the-green'),
+        getBridgeMasonryPBR(1, 1).map,
+        this.bridgeLampMaterials[0]
+      )
+    );
+    this.group.add(this.farmGroup, this.damGroup, this.parkGroup);
+
+    for (const g of [
+      this.bridgeGroup,
+      this.cathedralGroup,
+      this.lighthouseGroup,
+      this.farmGroup,
+      this.damGroup,
+      this.parkGroup,
+    ]) {
+      mergeStatic(g);
+      applyWorldUVs(g);
+    }
 
     this.group.add(this.structureGroup);
     this.group.add(this.bridgeGroup);
@@ -1040,7 +1087,7 @@ export class Environment {
     this.birchTrunkMat = new THREE.MeshStandardMaterial({
       normalMap: barkTree.normalMap,
       normalScale: new THREE.Vector2(0.4, 0.4),
-      color: '#cfc9ba',
+      color: '#b9b2a2',
       roughness: 0.85,
     });
 
@@ -1058,7 +1105,23 @@ export class Environment {
       34,
       1.95
     );
-    this.birchTrunkGeo = createTrunk(8.4, 0.17, 0.05, 4, 3.6, 1.7);
+    // American elm: long bare fork opening into a wide, arching vase
+    this.elmTrunkGeo = createTrunk(8.2, 0.48, 0.2, 8, 5.2, 5.2);
+    this.elmCrownGeo = createBroadleafCrown(
+      61,
+      [
+        { x: 0, y: 14.2, z: 0, r: 3.4 },
+        { x: 4.2, y: 12.4, z: 0.6, r: 2.7 },
+        { x: -4, y: 12.7, z: 1.1, r: 2.7 },
+        { x: 1.2, y: 12.2, z: 4, r: 2.6 },
+        { x: -0.8, y: 12.5, z: -4.1, r: 2.7 },
+        { x: 5.6, y: 9.8, z: 1.4, r: 1.7 },
+        { x: -5.5, y: 10, z: -0.8, r: 1.7 },
+      ],
+      26,
+      2.2
+    );
+    this.birchTrunkGeo = createTrunk(8.4, 0.12, 0.045, 4, 3.6, 1.7);
     this.birchCrownGeo = createBroadleafCrown(
       23,
       [
@@ -1271,6 +1334,8 @@ ${WATER_OPTICS_GLSL}
       uMapRect: { value: new THREE.Vector4(MAP_RECT.x, MAP_RECT.z, MAP_RECT.w, MAP_RECT.d) },
       uRipple: { value: 0.2 },
       uSunStrength: { value: 1 },
+      uRapids: { value: 0 },
+      uFalls: { value: new THREE.Vector4(0, 0, 1, 0) },
       uSplashes: { value: this.splashSlots },
       uFishBoil: { value: this.fishBoilVec },
       uLineWakePos: { value: new THREE.Vector2(0, 0) },
@@ -1367,6 +1432,8 @@ ${WATER_OPTICS_GLSL}
         uniform vec4 uMapRect;
         uniform float uRipple;
         uniform float uSunStrength;
+        uniform float uRapids;
+        uniform vec4 uFalls;
         varying vec4 vReflect;
         uniform float uLineWakeIntensity;
         varying vec3 vWorldPos;
@@ -1472,7 +1539,17 @@ ${WATER_OPTICS_GLSL}
           float lap = sin(uTime * 0.8 + p.x * 0.35 + broad.g * 9.0) * 0.06;
           float shoreFoam = (1.0 - smoothstep(0.02, 0.34 + lap, depth)) * smoothstep(0.38, 0.8, lace + 0.12) * inMap;
 
-          float totalFoam = clamp(splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.36 + hullFoam * 0.4 + shoreFoam * 0.6, 0.0, 0.95);
+          // Fast water: foam drawn into long lines downstream, boiling white below the gates
+          float rapidFoam = 0.0;
+          float churn = uFalls.w * exp(-dot(p - uFalls.xy, p - uFalls.xy) / (uFalls.z * uFalls.z));
+          if (uRapids > 0.01) {
+            vec2 q = p - vec2(uTime * 1.5, 0.0);
+            float s1 = texture2D(uWaterNormal, q * vec2(0.013, 0.085)).r;
+            float s2 = texture2D(uWaterNormal, q * vec2(0.034, 0.21) + 0.37).g;
+            rapidFoam = uRapids * smoothstep(1.02, 1.32, s1 + s2 + churn * 0.4) * 0.72 + churn * 0.95;
+          }
+
+          float totalFoam = clamp(rapidFoam + splashFoam * 0.78 + boilFoam * 0.9 + lineWakeFoam * 0.36 + hullFoam * 0.4 + shoreFoam * 0.6, 0.0, 0.95);
           vec3 L = normalize(uSunDir);
 
           if (gl_FrontFacing) {
@@ -1564,6 +1641,8 @@ ${WATER_OPTICS_GLSL}
       uMap: { value: riverbedPBR.map },
       uNormalMap: { value: riverbedPBR.normalMap },
       uShadeMap: { value: this.shadeMap },
+      uSilt: { value: 0 },
+      uBedTint: { value: new THREE.Color('#ffffff') },
       uWaterNormal: { value: getWaterNormalTexture() },
       ...waterOptics,
       uTime: { value: 0 },
@@ -1604,6 +1683,8 @@ ${WATER_OPTICS_GLSL}
         varying vec2 vUv;
 
         uniform sampler2D uShadeMap;
+        uniform float uSilt;
+        uniform vec3 uBedTint;
         uniform sampler2D uWaterNormal;
 ${WATER_OPTICS_GLSL}
         void main() {
@@ -1639,6 +1720,13 @@ ${WATER_OPTICS_GLSL}
           float wetBand = smoothstep(-0.45, 0.15, h) * (1.0 - smoothstep(0.35, 1.05, h));
           float gravelBlend = smoothstep(-0.15, 0.85, h);
           float grassBlend = smoothstep(0.95 + patchNoise * 0.45, 2.75, h) * (1.0 - slope * 0.55);
+
+          albedo *= uBedTint;
+          // Silt settles in drifts, leaving the bigger stones showing through
+          float drift = texture2D(uWaterNormal, vWorldPos.xz * 0.045).r * 0.6 + texture2D(uWaterNormal, vWorldPos.zx * 0.13).g * 0.4;
+          float silt = smoothstep(0.72 - uSilt * 0.42, 0.86 - uSilt * 0.42, drift + (0.5 - dot(colA, vec3(0.333))) * 0.35);
+          albedo = mix(albedo, vec3(0.19, 0.145, 0.085) * (0.75 + drift * 0.5), silt * 0.9 * step(0.01, uSilt));
+          N = normalize(mix(N, baseN, silt * 0.75));
 
           vec3 dryGravel = mix(albedo * 0.8, vec3(0.24, 0.215, 0.175), 0.5);
           // Meadow colour broken up at several scales so no tiling reads across the bank
@@ -2101,7 +2189,7 @@ ${WATER_OPTICS_GLSL}
    * deep masonry piers extending to y = -31m, upstream ice-breakers, and central swing span drum).
    */
   private buildBillThorpeWalkingBridge(): void {
-    const pierPBR = getBridgeMasonryPBR(2, 4);
+    const pierPBR = getBridgeMasonryPBR(1, 1);
     const stoneMat = new THREE.MeshStandardMaterial({
       map: pierPBR.map,
       normalMap: pierPBR.normalMap,
@@ -2118,16 +2206,13 @@ ${WATER_OPTICS_GLSL}
       roughness: 0.84,
       metalness: 0.06,
     });
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: '#3f4b4d',
-      roughness: 0.54,
-      metalness: 0.66,
-    });
-    const darkSteelMat = new THREE.MeshStandardMaterial({
-      color: '#2c3537',
-      roughness: 0.58,
-      metalness: 0.72,
-    });
+    const rust = createWeatheredSteel();
+    const steelMat = new THREE.MeshStandardMaterial({ map: rust, color: '#8f9a97', roughness: 0.66, metalness: 0.28 });
+    steelMat.userData.metresPerTile = 4.5;
+    const darkSteelMat = new THREE.MeshStandardMaterial({ map: rust, color: '#626b69', roughness: 0.7, metalness: 0.28 });
+    darkSteelMat.userData.metresPerTile = 3.5;
+    stoneMat.userData.metresPerTile = 4.2;
+    capStoneMat.userData.metresPerTile = 4.2;
     const deckMat = new THREE.MeshStandardMaterial({
       map: createBoardwalkDeckTexture(),
       roughness: 0.88,
@@ -2175,9 +2260,9 @@ ${WATER_OPTICS_GLSL}
     }
 
     // Instanced vertical steel handrail pickets along the entire boardwalk
-    const picketSpacing = 2.0;
+    const picketSpacing = 0.42;
     const picketsPerSide = Math.floor(totalLen / picketSpacing) + 1;
-    const picketGeo = new THREE.BoxGeometry(0.08, 1.0, 0.08);
+    const picketGeo = new THREE.BoxGeometry(0.035, 1.0, 0.035);
     const pickets = new THREE.InstancedMesh(picketGeo, steelMat, picketsPerSide * 2);
     const pDummy = new THREE.Object3D();
     let pi = 0;
@@ -2327,6 +2412,12 @@ ${WATER_OPTICS_GLSL}
             );
             post.position.set(vx, deckY + localTrussH * 0.5, zSide);
             this.bridgeGroup.add(post);
+            // Riveted gusset plates where the members meet
+            for (const [gy, gh] of [[0.45, 0.95], [localTrussH - 0.32, 1.05]]) {
+              const gusset = new THREE.Mesh(new THREE.BoxGeometry(1.25, gh, 0.46), darkSteelMat);
+              gusset.position.set(vx, deckY + gy, zSide);
+              this.bridgeGroup.add(gusset);
+            }
 
             if (p < panels - 1) {
               const diagLen = Math.hypot(panelW, localTrussH);
@@ -2441,14 +2532,13 @@ ${WATER_OPTICS_GLSL}
       }
     }
 
-    this.bridgeGroup.position.set(0, 0, this.currentSpot.bridgeZ);
   }
 
   /**
    * Iconic Fredericton Neo-Gothic Christ Church Cathedral (1853) & heritage waterfront brick skyline.
    */
   private buildFrederictonCathedralAndSkyline(): void {
-    const masonry = getBridgeMasonryPBR(2, 2);
+    const masonry = getBridgeMasonryPBR(1, 1);
     const stone = new THREE.MeshStandardMaterial({
       map: masonry.map,
       normalMap: masonry.normalMap,
@@ -2468,6 +2558,10 @@ ${WATER_OPTICS_GLSL}
       metalness: 0,
       envMapIntensity: 0.5,
     });
+    stone.userData.metresPerTile = 5;
+    slate.map = createShingles();
+    slate.color.set('#6a6c70');
+    slate.userData.metresPerTile = 4;
     const copper = new THREE.MeshStandardMaterial({
       color: '#4c7c6a',
       roughness: 0.46,
@@ -2531,6 +2625,13 @@ ${WATER_OPTICS_GLSL}
       }
 
       for (const wz of [-7.0, 3.2, 6.8]) {
+        const surround = new THREE.Mesh(createLancetWindowGeometry(1.85, 5.2), trimStone);
+        surround.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+        surround.position.set(side * 5.43, 2.5, wz);
+        this.cathedralGroup.add(surround);
+        const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.1, 4.2, 0.12), trimStone);
+        mullion.position.set(side * 5.5, 4.9, wz);
+        this.cathedralGroup.add(mullion);
         const win = new THREE.Mesh(lancetGeo, lancetMat);
         win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
         win.position.set(side * 5.46, 2.8, wz);
@@ -2620,55 +2721,26 @@ ${WATER_OPTICS_GLSL}
     crossBar.position.set(0, 42.15, towerZ);
     this.cathedralGroup.add(crossBar);
 
-    // Flanking historic Fredericton waterfront brick buildings with pitched roofs & warm windows
-    const brickPalette = ['#b9705c', '#a8604f', '#c27a62', '#a86f5c', '#bd745a'];
+    // Heritage waterfront blocks, each a little different
+    const mats = createBuildingMats();
+    this.cathedralWindowMats.push(mats.glass);
     const brick = createBrickTexture();
-    const winStripMat = new THREE.MeshStandardMaterial({
-      color: '#2d261f',
-      emissive: new THREE.Color('#d89c4c'),
-      emissiveIntensity: 0.35,
-      roughness: 0.4,
-    });
-    this.cathedralWindowMats.push(winStripMat);
-
-    const blocks = [
-      { x: -24, z: 5, w: 12.5, h: 8.2, d: 8.4 },
-      { x: -41, z: 7, w: 14.2, h: 9.8, d: 9.2 },
-      { x: 23, z: 5, w: 13.0, h: 8.6, d: 8.2 },
-      { x: 39, z: 4, w: 10.6, h: 7.1, d: 7.4 },
-      { x: 56, z: 8, w: 15.8, h: 10.6, d: 10.2 },
-    ];
-    blocks.forEach((b, idx) => {
-      const bm = new THREE.MeshStandardMaterial({
-        map: brick,
-        color: brickPalette[idx % brickPalette.length],
-        roughness: 0.88,
-      });
-      // Deep base so flanking buildings always ground cleanly into sloped bank
-      const bodyGeo = new THREE.BoxGeometry(b.w, b.h + 8, b.d);
-      const buv = bodyGeo.getAttribute('uv') as THREE.BufferAttribute;
-      for (let i = 0; i < buv.count; i++) buv.setXY(i, (buv.getX(i) * b.w) / 3, (buv.getY(i) * (b.h + 8)) / 3);
-      const body = new THREE.Mesh(bodyGeo, bm);
-      body.position.set(b.x, b.h * 0.5 - 4.0, b.z);
-      this.cathedralGroup.add(body);
-
-      const roof = new THREE.Mesh(createPitchedRoofGeometry(b.d + 0.8, 3.0, b.w + 0.6), slate);
-      roof.rotation.y = Math.PI / 2;
-      roof.position.set(b.x, b.h, b.z);
-      this.cathedralGroup.add(roof);
-
-      // Subtle glowing window rows facing the river
-      for (const rowY of [b.h * 0.42, b.h * 0.72]) {
-        const cols = Math.max(2, Math.floor(b.w / 3.2));
-        for (let c = 0; c < cols; c++) {
-          const wx = b.x - b.w * 0.35 + (cols === 1 ? 0 : (c / (cols - 1)) * b.w * 0.7);
-          const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.45), winStripMat);
-          pane.rotation.y = Math.PI;
-          pane.position.set(wx, rowY, b.z - b.d * 0.51);
-          this.cathedralGroup.add(pane);
-        }
-      }
-    });
+    const clap = createClapboard();
+    const wall = (map: THREE.Texture, color: string, metres: number): THREE.MeshStandardMaterial => {
+      const m = new THREE.MeshStandardMaterial({ map, color, roughness: 0.9 });
+      m.userData.metresPerTile = metres;
+      return m;
+    };
+    for (const b of [
+      { x: -24, z: 5, w: 12.5, h: 9.6, d: 9, roof: 'mansard' as const, wall: wall(brick, '#b9705c', 3) },
+      { x: -40, z: 7, w: 14.2, h: 11.2, d: 10, roof: 'parapet' as const, wall: wall(brick, '#a8604f', 3) },
+      { x: -58, z: 9, w: 11, h: 7.2, d: 9, roof: 'gable' as const, wall: wall(clap, '#d8d2b8', 2) },
+      { x: 23, z: 5, w: 13, h: 8.6, d: 8.6, roof: 'gable' as const, wall: wall(brick, '#c27a62', 3) },
+      { x: 38, z: 5, w: 10.6, h: 7.4, d: 8, roof: 'mansard' as const, wall: wall(clap, '#8fa3a0', 2) },
+      { x: 56, z: 8, w: 16.5, h: 12.4, d: 11, roof: 'parapet' as const, wall: wall(brick, '#bd745a', 3) },
+    ]) {
+      this.cathedralGroup.add(buildTownBlock(b, mats));
+    }
   }
 
   /**
@@ -2685,6 +2757,9 @@ ${WATER_OPTICS_GLSL}
       roughness: 0.72,
       metalness: 0.04,
     });
+    whiteTimberMat.map = createClapboard();
+    whiteTimberMat.color.set('#ffffff');
+    whiteTimberMat.userData.metresPerTile = 2.2;
     const redCapMat = new THREE.MeshStandardMaterial({
       color: '#a32823',
       roughness: 0.48,
@@ -2709,10 +2784,41 @@ ${WATER_OPTICS_GLSL}
 
     // Tapered white octagonal timber tower
     const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 2.02, 11.4, 8), whiteTimberMat);
+    tower.rotation.y = Math.PI / 8;
     tower.position.set(0, 6.2, 0);
     tower.castShadow = true;
     tower.receiveShadow = true;
     this.lighthouseGroup.add(tower);
+
+    // Pedimented windows stepping up the river face
+    const lhMats = createBuildingMats('#ffcf8a');
+    for (const [y, w, h] of [[5.6, 0.75, 1.25], [8.9, 0.62, 1.05]]) {
+      const r = THREE.MathUtils.lerp(2.02, 1.18, (y - 0.5) / 11.4) * Math.cos(Math.PI / 8);
+      for (const side of [0, 1, -1]) {
+        const g = new THREE.Group();
+        g.rotation.y = (side * Math.PI) / 2;
+        const pane = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.1), lhMats.glass);
+        pane.position.set(0, y, -r - 0.03);
+        g.add(pane);
+        for (const [bx, by, bw, bh] of [
+          [-w / 2, 0, 0.13, h + 0.1], [w / 2, 0, 0.13, h + 0.1], [0, -h / 2, w + 0.35, 0.14], [0, h / 2, w + 0.35, 0.16], [0, 0, 0.06, h], [0, 0, w, 0.06],
+        ]) {
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, 0.16), redCapMat);
+          bar.position.set(bx, y + by, -r - 0.07);
+          g.add(bar);
+        }
+        const hood = new THREE.Mesh(createPitchedRoofGeometry(w + 0.6, 0.35, 0.4), redCapMat);
+        hood.position.set(0, y + h / 2 + 0.08, -r - 0.1);
+        g.add(hood);
+        this.lighthouseGroup.add(g);
+      }
+    }
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.65, 0.09), railMat);
+      bar.position.set(Math.sin(a) * 0.96, 13, Math.cos(a) * 0.96);
+      this.lighthouseGroup.add(bar);
+    }
 
     // Small gable doorway facing water
     const porch = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.3, 1.3), whiteTimberMat);
@@ -2991,23 +3097,27 @@ ${WATER_OPTICS_GLSL}
   }
 
   private buildDistantRidges(): void {
-    const ridges = new THREE.Mesh(
+    this.ridges = new THREE.Mesh(
       createDistantRidges(),
       new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
     );
-    this.group.add(ridges);
+    this.group.add(this.ridges);
   }
 
   private rebuildShorelines(): void {
     while (this.shoreGroup.children.length > 0) {
-      this.shoreGroup.remove(this.shoreGroup.children[0]);
+      const old = this.shoreGroup.children[0];
+      this.shoreGroup.remove(old);
+      if (old instanceof THREE.InstancedMesh) old.dispose();
+      else if (old instanceof THREE.Mesh) old.geometry.dispose();
     }
 
     const spot = this.currentSpot;
     const rng = createSeededRng(spot.depthSeed + 11.7);
 
-    const spruceMax = 210;
-    const mapleMax = 170;
+    const scene = spot.scene;
+    const spruceMax = Math.round(260 * scene.spruce);
+    const mapleMax = Math.round(170 * scene.maple);
     const spruceTrunks = new THREE.InstancedMesh(this.spruceTrunkGeo, this.spruceTrunkMat, spruceMax);
     const spruceCrowns = new THREE.InstancedMesh(this.spruceCrownGeo, this.spruceFoliageMat, spruceMax);
     const mapleTrunks = new THREE.InstancedMesh(this.mapleTrunkGeo, this.mapleTrunkMat, mapleMax);
@@ -3019,8 +3129,7 @@ ${WATER_OPTICS_GLSL}
 
     // Subtle instance tint variations preserving natural Nano Banana foliage colors
     const sprucePalette = ['#f2fff0', '#d8ecd2', '#c4dcc4', '#e6f4d6', '#b8d2bc', '#eaf6e0'];
-    // Mid-October in Fredericton: mostly turned, with late greens mixed through
-    const maplePalette = ['#e0733a', '#cf5236', '#e99a44', '#edc052', '#b84634', '#a3ad55', '#8a9e50', '#e2863c', '#d6ac4a', '#93a452'];
+    const maplePalette = scene.leaves;
 
     const cathX = spot.cathedralOffsetX;
     const cathZ = spot.cathedralOffsetZ;
@@ -3028,12 +3137,25 @@ ${WATER_OPTICS_GLSL}
     const lhZ = findBankZ(lhX, 1.4, 76, 0.5, 42, spot.id);
 
     const isClearSightline = (x: number, z: number): boolean => {
-      // Keep trees off the Bill Thorpe Walking Bridge deck
-      if (Math.abs(z - spot.bridgeZ) < 6.8 && Math.abs(x) < 126) return false;
+      // Keep trees off the walking bridge, whichever way it runs
+      const br = scene.bridge;
+      if (br) {
+        const across = br.yaw === 0 ? z - br.z : x - br.x;
+        const along = br.yaw === 0 ? x - br.x : z - br.z;
+        if (Math.abs(across) < 6.8 && Math.abs(along) < 126) return false;
+      }
+      if (scene.farm && x > FARM.x - 13 && x < FARM.x + 48 && z > 70 && z < FARM.z + 20) return false;
+      if (scene.park && Math.abs(x) < 104 && z > 70 && z < 104) return false;
+      // Nothing grows on the dam or its apron
+      if (scene.dam) {
+        const lx = (x - DAM.x) * Math.cos(DAM.yaw) - (z - DAM.z) * Math.sin(DAM.yaw);
+        const lz = (x - DAM.x) * Math.sin(DAM.yaw) + (z - DAM.z) * Math.cos(DAM.yaw);
+        if (Math.abs(lz) < 42 && Math.abs(lx) < 125) return false;
+      }
       // Keep historic cathedral lawn & front river view crisp
-      if (Math.abs(x - cathX) < 16 && z < cathZ + 6 && z > cathZ - 26) return false;
+      if (scene.town && Math.abs(x - cathX) < 16 && z < cathZ + 6 && z > cathZ - 26) return false;
       // Keep Lighthouse on the Green shoreline clear
-      if (Math.hypot(x - lhX, z - lhZ) < 8.5) return false;
+      if (scene.lighthouse && Math.hypot(x - lhX, z - lhZ) < 8.5) return false;
       return true;
     };
 
@@ -3104,7 +3226,7 @@ ${WATER_OPTICS_GLSL}
     if (mapleCrowns.instanceColor) mapleCrowns.instanceColor.needsUpdate = true;
 
     // White birches with thinner, golden crowns, in small stands
-    const birchMax = 64;
+    const birchMax = Math.round(80 * scene.birch);
     const birchTrunks = new THREE.InstancedMesh(this.birchTrunkGeo, this.birchTrunkMat, birchMax);
     const birchCrowns = new THREE.InstancedMesh(this.birchCrownGeo, this.mapleFoliageMat, birchMax);
     const birchPalette = ['#f2d04a', '#e8bc3c', '#d9c856', '#c8c258'];
@@ -3135,10 +3257,10 @@ ${WATER_OPTICS_GLSL}
     birchCrowns.count = bi;
 
     // Alder and dogwood thickets, then reeds standing in the margin itself
-    const bushMax = 260;
+    const bushMax = Math.round(260 * scene.bush);
     const bushes = new THREE.InstancedMesh(this.bushGeo, this.mapleFoliageMat, bushMax);
     const bushPalette = ['#7f9440', '#97a24a', '#6f8a3e', '#b58a3a', '#a8502c', '#8f9c48'];
-    const reedMax = 900;
+    const reedMax = Math.round(900 * scene.reeds);
     const reeds = new THREE.InstancedMesh(this.reedGeo, this.reedMat, reedMax);
     const reedPalette = ['#5f6d30', '#77713a', '#8a6f38', '#4e6129', '#8f7b45'];
     let ui = 0;
@@ -3154,8 +3276,10 @@ ${WATER_OPTICS_GLSL}
         : findBankZ(x, isBush ? 1.0 : -0.25, -30, -0.5, 60, spot.id);
       const z = edge + (farSide ? 1 : -1) * rng() * (isBush ? 13 : 1.9);
       const y = getRiverbedHeight(x, z, spot.id);
+      if (isBush && !isClearSightline(x, z)) continue;
       if (y < (isBush ? 0.6 : -0.6) || y > (isBush ? 9 : 0.7)) continue;
-      if (Math.hypot(x - lhX, z - lhZ) < 6) continue;
+      if (scene.lighthouse && Math.hypot(x - lhX, z - lhZ) < 6) continue;
+      if (scene.park && farSide && Math.abs(x) < 98) continue;
       const s = isBush ? 0.7 + rng() * 1.1 : 0.8 + rng() * 0.75;
       dummy.position.set(x, y - (isBush ? 0.25 : 0.1), z);
       dummy.rotation.set(0, rng() * Math.PI * 2, 0);
@@ -3170,11 +3294,64 @@ ${WATER_OPTICS_GLSL}
         reeds.setColorAt(ei++, color.set(reedPalette[Math.floor(rng() * reedPalette.length)]));
       }
     }
+    // Willow scrub and sedge taking hold on the gravel bars, with stranded driftwood
+    for (const b of scene.bars) {
+      for (let k = 0; k < 70; k++) {
+        const x = b.x + (rng() - 0.5) * b.rx * 2.1;
+        const z = b.z + (rng() - 0.5) * b.rz * 2;
+        const y = getRiverbedHeight(x, z, spot.id);
+        if (y < 0.1) continue;
+        const bushy = k % 9 === 0 && y > 0.35;
+        const s = bushy ? 0.35 + rng() * 0.4 : 0.55 + rng() * 0.5;
+        dummy.position.set(x, y - 0.08, z);
+        dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        dummy.scale.setScalar(s);
+        dummy.updateMatrix();
+        if (bushy && ui < bushMax) {
+          bushes.setMatrixAt(ui, dummy.matrix);
+          bushes.setColorAt(ui++, color.set('#9aa352'));
+        } else if (!bushy && k % 3 === 0 && ei < reedMax) {
+          reeds.setMatrixAt(ei, dummy.matrix);
+          reeds.setColorAt(ei++, color.set(reedPalette[k % reedPalette.length]));
+        }
+      }
+      for (let k = 0; k < 2; k++) {
+        const log = new THREE.Mesh(createDriftwoodGeometry(2.6 + rng() * 3, 0.13 + rng() * 0.1, rng), this.logMat);
+        const x = b.x + (rng() - 0.5) * b.rx;
+        const z = b.z + (rng() - 0.5) * b.rz * 0.6;
+        log.position.set(x, getRiverbedHeight(x, z, spot.id) + 0.1, z);
+        log.rotation.y = rng() * Math.PI;
+        this.shoreGroup.add(log);
+      }
+    }
     bushes.count = ui;
     reeds.count = ei;
 
+    // Rows of old elms shading the riverside path
+    const elmMax = scene.elm > 0 ? 44 : 0;
+    const elmTrunks = new THREE.InstancedMesh(this.elmTrunkGeo, this.mapleTrunkMat, Math.max(1, elmMax));
+    const elmCrowns = new THREE.InstancedMesh(this.elmCrownGeo, this.mapleFoliageMat, Math.max(1, elmMax));
+    let li = 0;
+    for (let k = 0; k < elmMax; k++) {
+      const x = -100 + Math.floor(k / 2) * 9.4 + (rng() - 0.5) * 3.5;
+      const z = findBankZ(x, 1.3, 70, 0.25, 80, spot.id) + (k % 2 ? 24 : 12.5) + (rng() - 0.5) * 3;
+      if (Math.hypot(x - lhX, z - lhZ) < 9 || Math.abs(x - cathX) < 13) continue;
+      const s = 0.72 + rng() * 0.3;
+      dummy.position.set(x, getRiverbedHeight(x, z, spot.id) - 0.3, z);
+      dummy.rotation.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      elmTrunks.setMatrixAt(li, dummy.matrix);
+      elmCrowns.setMatrixAt(li, dummy.matrix);
+      elmCrowns.setColorAt(li++, color.set(scene.leaves[Math.floor(rng() * scene.leaves.length)]));
+      this.treeShade.push({ x, z, r: 6.5 * s, h: 11 * s });
+    }
+    elmTrunks.count = li;
+    elmCrowns.count = li;
+
     // Shoreline granite riprap rocks lining both banks along the waterline
-    const riprapCount = 320;
+    const emergent = scene.rapids > 0.5 ? 46 : 0;
+    const riprapCount = Math.round(320 * scene.shoreRock) + emergent;
     const riprap = new THREE.InstancedMesh(this.riprapGeo, this.riprapMat, riprapCount);
     let ri = 0;
     for (let i = 0; i < riprapCount; i++) {
@@ -3190,6 +3367,21 @@ ${WATER_OPTICS_GLSL}
       const sy = size * (0.6 + rng() * 0.5);
       const sz = size * (0.8 + rng() * 0.6);
       dummy.position.set(x, y + sy * 0.12 - 0.15, z);
+      // Big rocks standing out of the fast water, clear of the casting lane
+      if (i < emergent) {
+        const side = rng() > 0.5 ? 1 : -1;
+        const ex = side * (25 + rng() * 48);
+        const ez = 14 + rng() * 44;
+        const ey = getRiverbedHeight(ex, ez, spot.id);
+        const r = 1.0 + rng() * 1.5;
+        dummy.position.set(ex, -0.15 + rng() * 0.35 - r * 0.3, ez);
+        dummy.scale.set(r * 1.3, Math.max(r, -ey * 0.6), r * 1.2);
+        dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        dummy.updateMatrix();
+        riprap.setMatrixAt(ri, dummy.matrix);
+        riprap.setColorAt(ri++, color.setRGB(1.15, 1.15, 1.12));
+        continue;
+      }
       dummy.rotation.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
       dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix();
@@ -3211,6 +3403,8 @@ ${WATER_OPTICS_GLSL}
       mapleCrowns,
       birchTrunks,
       birchCrowns,
+      elmTrunks,
+      elmCrowns,
       bushes,
       reeds,
       riprap
@@ -3265,9 +3459,10 @@ ${WATER_OPTICS_GLSL}
       const z = -8 + rng() * 62;
       const y = getRiverbedHeight(x, z, spot.id);
       if (y > -0.6) continue;
-      const sx = 0.58 + rng() * 1.48;
-      const sy = 0.44 + rng() * 0.86;
-      const sz = 0.58 + rng() * 1.42;
+      const big = spot.scene.boulderScale;
+      const sx = (0.58 + rng() * 1.48) * big;
+      const sy = (0.44 + rng() * 0.86) * big;
+      const sz = (0.58 + rng() * 1.42) * big;
       const cy = y + sy * 0.26;
       dummy.position.set(x, cy, z);
       dummy.scale.set(sx, sy, sz);
@@ -3419,7 +3614,29 @@ ${WATER_OPTICS_GLSL}
 
   public applySpot(spotId: SpotId): void {
     this.currentSpot = SPOTS[spotId];
-    this.bridgeGroup.position.set(0, 0, this.currentSpot.bridgeZ);
+    const scene = this.currentSpot.scene;
+    this.bridgeGroup.visible = scene.bridge !== null;
+    if (scene.bridge) {
+      this.bridgeGroup.position.set(scene.bridge.x, 0, scene.bridge.z);
+      this.bridgeGroup.rotation.y = scene.bridge.yaw;
+    }
+    this.cathedralGroup.visible = scene.town;
+    this.lighthouseGroup.visible = scene.lighthouse;
+    this.buoysGroup.visible = scene.buoys;
+    this.parkGroup.visible = scene.park;
+    this.farmGroup.visible = scene.farm;
+    this.farmGroup.position.set(FARM.x, getRiverbedHeight(FARM.x, FARM.z, spotId) - 0.3, FARM.z);
+    this.damGroup.visible = scene.dam;
+    this.damGroup.position.set(DAM.x, 0, DAM.z);
+    this.damGroup.rotation.y = DAM.yaw;
+    this.damGroup.scale.x = -1;
+    this.ridges.scale.y = scene.ridgeHeight;
+    this.waterUniforms.uRapids.value = scene.rapids;
+    this.waterUniforms.uFalls.value.set(DAM.fallsX, DAM.fallsZ, 27, scene.dam ? 1 : 0);
+    this.riverbedUniforms.uSilt.value = scene.silt;
+    this.riverbedUniforms.uBedTint.value.set(scene.bedTint);
+    waterOptics.uOptAbsorb.value.fromArray(scene.absorb);
+    this.applyRipple();
 
     // Seat Christ Church Cathedral & historic skyline firmly on the active spot's far riverbank
     const cathX = this.currentSpot.cathedralOffsetX;
@@ -3452,6 +3669,11 @@ ${WATER_OPTICS_GLSL}
     enableWaterOptics(this.group);
   }
 
+  private applyRipple(): void {
+    const breeze = { dawn: 0.13, noon: 0.21, sunset: 0.15, mist: 0.085 };
+    this.waterUniforms.uRipple.value = breeze[this.currentWeather] * this.currentSpot.scene.ripple;
+  }
+
   public applyWeather(preset: WeatherPreset): void {
     this.currentWeather = preset;
     this.weatherSpec = WEATHER_SPECS[preset]();
@@ -3478,8 +3700,7 @@ ${WATER_OPTICS_GLSL}
     this.waterUniforms.uSkyHorizon.value.copy(w.skyHorizon);
     this.waterUniforms.uFogColor.value.copy(w.fogColor);
     this.waterUniforms.uFogDensity.value = w.fogDensity;
-    const breeze = { dawn: 0.13, noon: 0.21, sunset: 0.15, mist: 0.085 };
-    this.waterUniforms.uRipple.value = breeze[preset];
+    this.applyRipple();
     this.waterUniforms.uSunStrength.value = preset === 'mist' ? 0.12 : 1;
     this.skyUniforms.uFogColor.value.copy(w.fogColor);
     waterOptics.uOptSunDir.value.copy(w.sunDir);
@@ -3518,6 +3739,8 @@ ${WATER_OPTICS_GLSL}
     this.renderer.toneMappingExposure = w.exposure;
 
     this.rebuildEnvironmentMap();
+    // The lines above load above-water haze; put the underwater set back if that's where we are
+    if (this.submerged) this.setUnderwaterState(true);
   }
 
   /**
@@ -3572,6 +3795,7 @@ ${WATER_OPTICS_GLSL}
   }
 
   public setUnderwaterState(submerged: boolean, blend = submerged ? 1 : 0): void {
+    this.submerged = submerged;
     this.skyMesh.visible = !submerged;
     waterOptics.uOptSubmerged.value = submerged ? 1 : 0;
     this.waterMesh.renderOrder = submerged ? 1 : 4;
@@ -3628,6 +3852,7 @@ ${WATER_OPTICS_GLSL}
 
     this.skyUniforms.uTime.value = this.elapsedTime;
     this.waterUniforms.uTime.value = this.elapsedTime;
+    if (this.damWater?.normalMap && this.damGroup.visible) this.damWater.normalMap.offset.y = (-this.elapsedTime * 0.75) % 1;
     this.riverbedUniforms.uTime.value = this.elapsedTime;
     waterOptics.uOptTime.value = this.elapsedTime;
     this.weedUniforms.uTime.value = this.elapsedTime;

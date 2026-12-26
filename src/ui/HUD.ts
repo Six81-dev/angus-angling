@@ -8,6 +8,7 @@ import {
   SpotId,
   WeatherPreset,
 } from '../game/types';
+import { smallestTaker } from '../game/data/biteSize';
 import { SPOTS, SPOT_LIST } from '../game/data/spots';
 import { LURES, LURE_LIST } from '../game/data/lures';
 import { SPECIES, TRIPLE_CROWN_SPECIES } from '../game/data/species';
@@ -736,7 +737,7 @@ export class HUD {
 
       <!-- Bottom-Right: Active Lure Chip + Integrated ROD ANGLE Thumb Stick -->
       <div class="right-stick-dock hud-interactive">
-        <button id="btn-tackle-chip" class="maritime-panel lure-chip-btn" title="Swap Lure (1–5 / T)">
+        <button id="btn-tackle-chip" class="maritime-panel lure-chip-btn" title="Swap Lure (1–7 / T)">
           <span class="lure-swatch" style="background:${lure.primaryColor};"></span>
           <span class="lure-chip-name">${lure.name.split(' ').slice(-2).join(' ')}</span>
         </button>
@@ -1103,11 +1104,14 @@ export class HUD {
                 <span class="tackle-spin-badge">⇄ Drag to Inspect 3D</span>
               </div>
               <div class="tackle-showcase-info">
-                <div class="tackle-showcase-eyebrow">Equipped · Key ${activeLure.hotkey}</div>
+                <div class="tackle-showcase-eyebrow">Equipped · Key ${activeLure.hotkey} · ${activeLure.lengthIn}&Prime;</div>
                 <div class="tackle-showcase-name">${activeLure.name}</div>
                 <div class="tackle-showcase-desc">${activeLure.description}</div>
                 <div class="option-meta-row">${activeLure.targetDepthFt[0]}–${activeLure.targetDepthFt[1]} ft · ${activeLure.shortAction}</div>
                 <div class="tackle-showcase-species">Best for: ${activeTargets}</div>
+                <div class="option-meta-row">${activeLure.bestSpecies
+                  .map((id) => `${SPECIES[id].name} ${Math.max(SPECIES[id].minLengthIn, Math.ceil(smallestTaker(id, activeLure.biteIn)))}&Prime;+`)
+                  .join(' · ')}</div>
                 <button id="btn-equip-lure" class="btn-launch tackle-equip-btn">Fish This Lure</button>
               </div>
             </div>
@@ -1127,7 +1131,7 @@ export class HUD {
                           ${l.name}
                         </span>
                       </div>
-                      <div class="option-meta-row">${l.targetDepthFt[0]}–${l.targetDepthFt[1]} ft · ${l.shortAction}</div>
+                      <div class="option-meta-row">${l.lengthIn}&Prime; · ${l.targetDepthFt[0]}–${l.targetDepthFt[1]} ft · ${l.shortAction}</div>
                       <div class="option-meta-row" style="color:var(--parchment-muted);margin-top:2px;">${targetNames}</div>
                     </div>
                   </button>

@@ -29,7 +29,9 @@ export type LureId =
   | 'bucktail'
   | 'jerkbait'
   | 'swimbait'
-  | 'bottom-rig';
+  | 'bottom-rig'
+  | 'marabou-jig'
+  | 'inline-spinner';
 
 export type SpeciesId =
   | 'smallmouth'
@@ -48,6 +50,41 @@ export type FishAIState =
   | 'landed'
   | 'spooked';
 
+/** Everything that makes one location look unlike the others. */
+export interface SpotScene {
+  /** Walking bridge position; null where it is out of sight. yaw PI/2 crosses the river. */
+  bridge: { x: number; z: number; yaw: number } | null;
+  town: boolean;
+  lighthouse: boolean;
+  buoys: boolean;
+  farm: boolean;
+  dam: boolean;
+  park: boolean;
+  /** Bank height multiplier: below 1 is flood plain, above 1 a steep valley. */
+  bankHeight: number;
+  ridgeHeight: number;
+  /** Gravel islands standing just clear of the water. */
+  bars: { x: number; z: number; rx: number; rz: number; top: number }[];
+  /** Planting multipliers. */
+  spruce: number;
+  maple: number;
+  birch: number;
+  elm: number;
+  bush: number;
+  reeds: number;
+  shoreRock: number;
+  leaves: string[];
+  /** Light absorbed per metre of water (r, g, b): sets the river's colour with depth. */
+  absorb: [number, number, number];
+  ripple: number;
+  /** 0 = calm, 1 = streaked with fast-water foam. */
+  rapids: number;
+  boulderScale: number;
+  /** 0 = clean cobble, 1 = mostly buried in silt. */
+  silt: number;
+  bedTint: string;
+}
+
 export interface SpotConfig {
   id: SpotId;
   name: string;
@@ -63,8 +100,7 @@ export interface SpotConfig {
   underwaterFogHex: string;
   underwaterFogDensity: number;
   clarity: number; // 0..1 affects underwater visibility distance
-  bridgeZ: number; // distance from boat toward bridge landmark
-  bridgeVisibleProminence: number;
+  scene: SpotScene;
   cathedralOffsetX: number;
   cathedralOffsetZ: number;
   weedDensity: number;
@@ -80,6 +116,12 @@ export interface LureSpec {
   name: string;
   variant: string;
   hotkey: number;
+  /** Overall length in inches; drawn at the same scale as the fish. */
+  lengthIn: number;
+  /** Size a fish sees as the meal, in inches (a threaded worm is less than the whole rig). */
+  biteIn: number;
+  /** Retrieve style it is scored like. */
+  family: 'crankbait' | 'bucktail' | 'jerkbait' | 'swimbait' | 'bottom-rig';
   shortAction: string;
   description: string;
   targetDepthFt: [number, number];

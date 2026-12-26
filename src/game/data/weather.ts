@@ -1,3 +1,5 @@
+import { biteFit } from './biteSize';
+import { LURES } from './lures';
 import { LureId, SpeciesId, SpotId, WeatherPreset } from '../types';
 import { SPOTS } from './spots';
 import { SPECIES } from './species';
@@ -107,7 +109,10 @@ export function getSynergyScore(
   let total = 0;
   for (const speciesId of Object.keys(spot.speciesWeights) as SpeciesId[]) {
     const weight = spot.speciesWeights[speciesId];
-    const lureAff = SPECIES[speciesId].preferredLures[lureId];
+    const spec = SPECIES[speciesId];
+    // Weigh in whether a typical fish of this species could actually eat it
+    const typicalIn = spec.minLengthIn + (spec.maxLengthIn - spec.minLengthIn) * 0.42;
+    const lureAff = spec.preferredLures[lureId] * biteFit(speciesId, typicalIn, LURES[lureId].biteIn);
     const weatherMult = eco.speciesMult[speciesId] * eco.aggressionMult;
     total += weight * lureAff * weatherMult;
   }
@@ -119,7 +124,7 @@ export function getBestLureForContext(
   spotId: SpotId,
   weather: WeatherPreset
 ): LureId {
-  const lureIds: LureId[] = ['crankbait', 'bucktail', 'jerkbait', 'swimbait', 'bottom-rig'];
+  const lureIds: LureId[] = ['crankbait', 'bucktail', 'jerkbait', 'swimbait', 'bottom-rig', 'marabou-jig', 'inline-spinner'];
   let best: LureId = 'bucktail';
   let bestScore = -1;
   for (const id of lureIds) {

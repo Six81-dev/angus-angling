@@ -8,6 +8,8 @@ import {
   SpotConfig,
   WeatherPreset,
 } from '../types';
+import { biteFit } from '../data/biteSize';
+import { LURES } from '../data/lures';
 import { SPECIES } from '../data/species';
 import { WEATHER_ECOLOGY } from '../data/weather';
 import { FinTexture, getFinTexture, getFishPBR } from '../utils/AssetTextures';
@@ -868,6 +870,7 @@ export class FishSystem {
     curiousCount: number;
     focusFishPos: THREE.Vector3 | null;
     focusFishDist: number;
+    focusFishLen: number;
     focusFishState: FishAIState | null;
     hookedFightPhase: FishFightPhase | null;
   } {
@@ -892,6 +895,7 @@ export class FishSystem {
 
     let focusPriority = -1;
     let focusFishDist = Infinity;
+    let focusFishLen = 0;
     let focusFishState: FishAIState | null = null;
     let focusFishPos: THREE.Vector3 | null = null;
 
@@ -965,10 +969,11 @@ export class FishSystem {
           focusFishDist = dist;
           focusFishState = 'strike';
           focusFishPos = fish.position.clone();
+          focusFishLen = fish.bodyLen;
         }
       } else if (lureActive && lurePos && !hookedFish) {
         const dist = fish.position.distanceTo(lurePos);
-        const affinity = spec.preferredLures[lureId];
+        const affinity = spec.preferredLures[lureId] * biteFit(fish.speciesId, fish.lengthIn, LURES[lureId].biteIn);
         const attractRange = 8.2 * affinity;
         const depthMatch = THREE.MathUtils.clamp(
           1 - Math.abs(fish.position.y - lurePos.y) / 3.8,
@@ -1040,8 +1045,9 @@ export class FishSystem {
           const targetYaw = Math.atan2(this.tempVec.x, this.tempVec.z);
           fish.headingYaw = lerpAngle(fish.headingYaw, targetYaw, dt * 5.2);
 
-          // Hold 1.15–1.85m behind lure matching its depth so underwater cam shows BOTH cleanly
-          const desiredOffset = Math.max(1.15, 1.85 - fish.stateTimer * 0.2);
+          // Hang back with its nose 0.3-0.9 m off the lure, matching its depth so underwater cam shows BOTH cleanly
+          const nose = fish.bodyLen * 0.5;
+          const desiredOffset = nose + Math.max(0.3, 0.9 - fish.stateTimer * 0.18);
           const moveSpeed = flatDist > desiredOffset ? spec.speedMs * 1.12 : spec.speedMs * 0.35;
           if (flatDist > desiredOffset) {
             fish.position.x += Math.sin(targetYaw) * moveSpeed * dt;
@@ -1102,6 +1108,7 @@ export class FishSystem {
           focusFishDist = dist;
           focusFishState = fish.state;
           focusFishPos = fish.position.clone();
+          focusFishLen = fish.bodyLen;
         }
       } else {
         if (fish.state !== 'patrol') {
@@ -1149,6 +1156,7 @@ export class FishSystem {
       curiousCount,
       focusFishPos,
       focusFishDist: Number.isFinite(focusFishDist) ? focusFishDist : 99,
+      focusFishLen,
       focusFishState,
       hookedFightPhase:
         hookedFish && hookedFish.state === 'fight' ? hookedFish.fightPhase : null,
