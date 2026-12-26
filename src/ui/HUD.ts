@@ -381,7 +381,6 @@ export class HUD {
       state.spotId,
       state.weather,
       state.lureId,
-      state.fightMode,
       state.muted ? 1 : 0,
       this.drawer,
       state.tripleCrownCaught.join(','),
@@ -396,11 +395,44 @@ export class HUD {
       this.syncTacklePreview(state);
     }
 
+    this.syncFightModeUi(state.fightMode);
+
     if (state.phase !== 'title') {
       this.updateDynamicTelemetry(state);
       if (!this.sonarCollapsed) {
         this.drawSonar(state);
       }
+    }
+  }
+
+  private syncFightModeUi(mode: FightMode): void {
+    const modeButtons = this.root.querySelectorAll<HTMLButtonElement>('[data-fight-mode]');
+    modeButtons.forEach((btn) => {
+      const active = btn.dataset.fightMode === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+
+    const descEl = this.root.querySelector<HTMLElement>('.fight-mode-desc');
+    if (descEl) {
+      const text =
+        mode === 'realistic'
+          ? 'Authentic species tactics — real jumping, bottom holds & surges'
+          : 'High-flying action — every fish leaps & tail-walks';
+      if (descEl.textContent !== text) {
+        descEl.textContent = text;
+      }
+    }
+
+    const hudBtn = this.root.querySelector<HTMLButtonElement>('#btn-fight-mode');
+    if (hudBtn) {
+      hudBtn.classList.toggle('mode-realistic', mode === 'realistic');
+      const fullLabel = hudBtn.querySelector<HTMLElement>('.mode-label-full');
+      const shortLabel = hudBtn.querySelector<HTMLElement>('.mode-label-short');
+      const nextFull = mode === 'realistic' ? 'Realistic' : 'Arcade';
+      const nextShort = mode === 'realistic' ? 'Real' : 'Arc';
+      if (fullLabel && fullLabel.textContent !== nextFull) fullLabel.textContent = nextFull;
+      if (shortLabel && shortLabel.textContent !== nextShort) shortLabel.textContent = nextShort;
     }
   }
 

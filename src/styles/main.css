@@ -3112,7 +3112,9 @@ body,
 .fight-mode-block {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
+  width: 100%;
+  max-width: 440px;
   gap: 6px;
   margin-bottom: 4px;
 }
@@ -3141,6 +3143,8 @@ body,
   letter-spacing: 0.1em;
   text-transform: uppercase;
   padding: 7px 18px;
+  min-width: 108px;
+  text-align: center;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
@@ -3166,10 +3170,18 @@ body,
   letter-spacing: 0.06em;
   color: var(--parchment-muted);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  min-height: 2.7em;
+  line-height: 1.35;
+  text-align: left;
 }
 
 .util-btn.mode-realistic {
   color: var(--brass-bright);
+}
+
+#btn-fight-mode {
+  min-width: 114px;
+  justify-content: center;
 }
 
 .mode-label-short {
@@ -3187,6 +3199,9 @@ body,
     padding: 5px 8px;
     font-size: 9.5px;
   }
+  #btn-fight-mode {
+    min-width: 48px;
+  }
   .mode-label-full {
     display: none;
   }
@@ -3199,10 +3214,19 @@ body,
   .fight-mode-btn {
     padding: 7px 14px;
     font-size: 10.5px;
+    min-width: 96px;
+  }
+  #btn-fight-mode {
+    flex: 0 0 74px;
+    min-width: 0;
   }
 }
 
 @media (max-width: 480px) {
+  #btn-fight-mode {
+    flex: 0 0 50px;
+    min-width: 0;
+  }
   .mode-label-full {
     display: none;
   }
