@@ -64,6 +64,7 @@ export class CameraController {
     retrieveSpeed?: number;
     nearbyFishPos?: THREE.Vector3 | null;
     nearbyFishDist?: number;
+    nearbyFishLen?: number;
     isStrike?: boolean;
     fishPos: THREE.Vector3 | null;
     fishBodyLen?: number;
@@ -87,6 +88,7 @@ export class CameraController {
       retrieveSpeed = 0.5,
       nearbyFishPos = null,
       nearbyFishDist = 99,
+      nearbyFishLen = 0.5,
       isStrike = false,
       fishPos,
       fishBodyLen = 0.8,
@@ -156,7 +158,7 @@ export class CameraController {
         this.lureAnchor.copy(lurePos);
         this.smoothOffset.copy(this.smoothPos).sub(lurePos);
         if (this.smoothOffset.length() > 6.5 || this.smoothOffset.y > 0.6) {
-          this.smoothOffset.set(1.5, -0.25, -2.0);
+          this.smoothOffset.set(0.75, -0.14, -1.0);
         }
       }
 
@@ -178,14 +180,15 @@ export class CameraController {
       rawDir.normalize();
 
       // Dynamic pullback: room to watch lure wobble while reeling + room for stalking fish!
-      const baseDist = 2.05;
-      const reelPullback = isReeling ? 0.45 + retrieveSpeed * 0.55 : 0;
+      // Close enough to watch a true-to-size lure work, easing back as a fish comes in
+      const baseDist = 0.68;
+      const reelPullback = isReeling ? 0.12 + retrieveSpeed * 0.2 : 0;
       const proxT = nearbyFishPos && nearbyFishDist < 7.0 ? smoothstep(7.0, 1.6, nearbyFishDist) : 0;
-      const proximityPullback = proxT * (0.65 + Math.min(0.85, nearbyFishDist * 0.18));
+      const proximityPullback = proxT * (0.12 + nearbyFishLen * 0.7 + Math.min(0.35, nearbyFishDist * 0.1));
       const strikeScale = isStrike ? 0.86 : 1.0;
       const targetDist = (baseDist + reelPullback + proximityPullback) * portraitBoost * strikeScale;
 
-      const offsetY = THREE.MathUtils.clamp(-0.14 - aimY * 0.65, -1.25, 0.55);
+      const offsetY = THREE.MathUtils.clamp(-0.05 - aimY * 0.4, -0.75, 0.4);
       const desiredOffset = this.tmpVecA.set(
         rawDir.x * targetDist,
         offsetY,
@@ -197,14 +200,14 @@ export class CameraController {
       this.smoothPos.copy(this.lureAnchor).add(this.smoothOffset);
 
       const bottomHere = getRiverbedHeight(this.smoothPos.x, this.smoothPos.z, spotId);
-      this.smoothPos.y = THREE.MathUtils.clamp(this.smoothPos.y, bottomHere + 0.55, -0.52);
+      this.smoothPos.y = THREE.MathUtils.clamp(this.smoothPos.y, bottomHere + 0.32, -0.3);
 
       // Lead slightly along lure velocity so fast retrieves stay dead-center in the frame
       this.desiredLook.copy(lurePos);
       if (lureVel) {
         this.desiredLook.addScaledVector(lureVel, 0.08);
       }
-      this.desiredLook.y += 0.04;
+      this.desiredLook.y += 0.015;
 
       // Gently weight framing toward approaching/striking fish while keeping lure locked in safe zone
       if (nearbyFishPos && proxT > 0.01) {
@@ -221,7 +224,8 @@ export class CameraController {
       this.currentLook.lerp(this.desiredLook, lookAlpha);
 
       targetFov =
-        baseFov +
+        baseFov -
+        9 +
         (isReeling ? 3.5 + retrieveSpeed * 2.5 : 0) +
         proxT * 2.5 -
         (isStrike ? 6.5 : 0);

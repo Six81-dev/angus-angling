@@ -566,7 +566,7 @@ export class GameEngine {
     const nearBottom = this.lurePos.y <= bottomY + 0.75;
     let targetScore = 0.06;
 
-    if (spec.id === 'crankbait') {
+    if (spec.family === 'crankbait') {
       if (isReeling) {
         if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
           targetScore = 0.94;
@@ -580,7 +580,7 @@ export class GameEngine {
       } else {
         targetScore = 0.06;
       }
-    } else if (spec.id === 'bucktail') {
+    } else if (spec.family === 'bucktail') {
       if (isReeling) {
         if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
           targetScore = 0.95;
@@ -592,7 +592,7 @@ export class GameEngine {
       } else {
         targetScore = 0.05;
       }
-    } else if (spec.id === 'jerkbait') {
+    } else if (spec.family === 'jerkbait') {
       if (this.recentTwitchEnergy > 0.25) {
         if (!isReeling && this.pauseTimer >= 0.15 && this.pauseTimer <= 1.9) {
           targetScore = 0.98;
@@ -606,7 +606,7 @@ export class GameEngine {
       } else {
         targetScore = 0.06;
       }
-    } else if (spec.id === 'swimbait') {
+    } else if (spec.family === 'swimbait') {
       if (isReeling) {
         if (this.retrieveSpeed >= optMin && this.retrieveSpeed <= optMax) {
           targetScore = 0.93;
@@ -690,12 +690,12 @@ export class GameEngine {
       if (spec.actionStyle === 'hop') {
         this.lurePos.y = Math.min(-0.8, this.lurePos.y + 0.45);
         this.lureRenderer.triggerSiltPuff();
-        this.env.spawnBubbles(this.lurePos, 10, 0.35);
+        this.env.spawnBubbles(this.lurePos, 5, 0.14);
       } else if (spec.actionStyle === 'slash') {
         this.lurePos.x += (Math.random() > 0.5 ? 1 : -1) * 0.36;
-        this.env.spawnBubbles(this.lurePos, 7, 0.25);
+        this.env.spawnBubbles(this.lurePos, 4, 0.1);
       } else {
-        this.env.spawnBubbles(this.lurePos, 8, 0.22);
+        this.env.spawnBubbles(this.lurePos, 4, 0.1);
       }
       this.boat.impulseSway((Math.random() - 0.5) * 0.2, -0.35);
     } else if (this.phase === 'strike') {
@@ -963,6 +963,10 @@ export class GameEngine {
       this.setLure('swimbait');
     } else if (e.code === 'Digit5') {
       this.setLure('bottom-rig');
+    } else if (e.code === 'Digit6') {
+      this.setLure('marabou-jig');
+    } else if (e.code === 'Digit7') {
+      this.setLure('inline-spinner');
     } else if (e.code === 'KeyR' && this.phase === 'retrieving') {
       this.cancelActiveCast();
       this.showToast('Retrieved line to boat.');
@@ -1121,7 +1125,7 @@ export class GameEngine {
       this.lurePos.addScaledVector(this.lureVel, dt);
       if (this.lurePos.y <= 0.0) {
         this.lurePos.y = -0.35;
-        this.env.triggerSplash(this.lurePos.x, this.lurePos.z, 0.72 + this.castPower * 0.55);
+        this.env.triggerSplash(this.lurePos.x, this.lurePos.z, 0.26 + LURES[this.lureId].lengthIn * 0.035 + this.castPower * 0.16);
         this.sound.playSplash(0.65 + this.castPower * 0.5);
         this.phase = 'retrieving';
         this.underwaterDelayTimer = 0.36;
@@ -1158,13 +1162,13 @@ export class GameEngine {
           ) {
             this.lastCadenceCalloutAt = this.realClockSec;
             const cadenceSub =
-              spec.id === 'crankbait'
+              spec.family === 'crankbait'
                 ? 'TIGHT WOBBLE'
-                : spec.id === 'bucktail'
+                : spec.family === 'bucktail'
                   ? 'BLADE FLASHING'
-                  : spec.id === 'jerkbait'
+                  : spec.family === 'jerkbait'
                     ? 'TWITCH-PAUSE'
-                    : spec.id === 'swimbait'
+                    : spec.family === 'swimbait'
                       ? 'SLOW-ROLL'
                       : 'COBBLE HOP';
             this.pushCallout('PERFECT CADENCE ★', 'cadence', cadenceSub, undefined, 2.1);
@@ -1181,10 +1185,10 @@ export class GameEngine {
         // Dive (crankbait) or steady-track based on lure specs
         const verticalDive = -spec.diveRate * this.retrieveSpeed * 0.75;
         this.lurePos.y += verticalDive * dt;
-        if (spec.id === 'bucktail' || spec.id === 'swimbait') {
+        if (spec.family === 'bucktail' || spec.family === 'swimbait') {
           this.lurePos.y += 0.28 * this.retrieveSpeed * dt;
         }
-        if (spec.id === 'bottom-rig') {
+        if (spec.family === 'bottom-rig') {
           this.lurePos.y += 0.4 * this.retrieveSpeed * dt;
         }
         this.sound.playReelClick(this.retrieveSpeed);
@@ -1210,7 +1214,7 @@ export class GameEngine {
 
       // Physical 3D lure-vs-rock collision & deflection response
       this.rockHitCooldown = Math.max(0, this.rockHitCooldown - dt);
-      const rockHit = this.env.resolveLureRockCollision(this.lurePos, 0.17);
+      const rockHit = this.env.resolveLureRockCollision(this.lurePos, 0.07);
       if (rockHit.hit) {
         this.lurePos.y = Math.min(this.lurePos.y, -0.35);
         if (this.rockHitCooldown <= 0) {
@@ -1524,6 +1528,7 @@ export class GameEngine {
       retrieveSpeed: this.retrieveSpeed,
       nearbyFishPos: aiStats.focusFishPos,
       nearbyFishDist: aiStats.focusFishDist,
+      nearbyFishLen: aiStats.focusFishLen,
       isStrike: this.phase === 'strike',
       fishPos: this.hookedFish ? this.hookedFish.position : null,
       fishBodyLen: this.hookedFish ? this.hookedFish.bodyLen : undefined,
@@ -1598,18 +1603,18 @@ export class GameEngine {
             : 'Twitched! ★';
     } else if (this.presentationScore >= 0.65) {
       actionLabel =
-        spec.id === 'crankbait'
+        spec.family === 'crankbait'
           ? 'Tight Wobble ★'
-          : spec.id === 'bucktail'
+          : spec.family === 'bucktail'
             ? 'Blade Flashing ★'
-            : spec.id === 'jerkbait'
+            : spec.family === 'jerkbait'
               ? 'Twitch-Pause ★'
-              : spec.id === 'swimbait'
+              : spec.family === 'swimbait'
                 ? 'Slow-Roll ★'
                 : 'Cobble Hop ★';
-    } else if (spec.id === 'bottom-rig' && !nearBottom) {
+    } else if (spec.family === 'bottom-rig' && !nearBottom) {
       actionLabel = 'Drop to Bottom';
-    } else if (spec.id === 'jerkbait' && this.recentTwitchEnergy <= 0.25) {
+    } else if (spec.family === 'jerkbait' && this.recentTwitchEnergy <= 0.25) {
       actionLabel = 'Try Jig+Pause';
     } else if (isReeling) {
       if (this.retrieveSpeed > optMax + 0.08) actionLabel = 'Too Fast';

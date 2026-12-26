@@ -42,6 +42,8 @@ const LURE_SHORT_NAME: Record<LureId, string> = {
   jerkbait: 'Jerkbait',
   swimbait: 'Swimbait',
   'bottom-rig': 'Bottom Rig',
+  'marabou-jig': 'Micro Jig',
+  'inline-spinner': 'Inline Spinner',
 };
 
 const SPOT_SHORT_NAME: Record<SpotId, string> = {
@@ -71,6 +73,14 @@ const LURE_CADENCE_TIPS: Record<LureId, { title: string; body: string }> = {
   'bottom-rig': {
     title: 'Work the Gravel Cobble',
     body: 'Let the bell sinker hit bottom, then slowly drag or tap JIG to puff silt. That’s pure candy for Shortnose Sturgeon!',
+  },
+  'marabou-jig': {
+    title: 'Let the Feathers Breathe',
+    body: 'Tiny twitches, then let it sink on a pause. Perch have small mouths, so this is the one they can actually eat!',
+  },
+  'inline-spinner': {
+    title: 'Keep the Little Blade Ticking',
+    body: 'Steady reel at 35–70%, just fast enough to spin. Perch and Pickerel can’t leave it alone!',
   },
 };
 
