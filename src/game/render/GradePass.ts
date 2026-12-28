@@ -69,6 +69,9 @@ export class GradePass extends ShaderPass {
           // A breath of lens dispersion toward the corners only
           vec2 ca = c * r2 * 0.006;
           vec3 col = vec3(texture2D(tDiffuse, uv + ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - ca).b);
+          if (!(col.r >= 0.0)) col.r = 0.0;
+          if (!(col.g >= 0.0)) col.g = 0.0;
+          if (!(col.b >= 0.0)) col.b = 0.0;
 
           float n = hash(gl_FragCoord.xy + fract(uTime) * 61.0);
           if (uShafts > 0.003) {
@@ -78,6 +81,7 @@ export class GradePass extends ShaderPass {
             float w = 1.0;
             for (int i = 0; i < 14; i++) {
               vec3 s = texture2D(tDiffuse, clamp(q, 0.001, 0.999)).rgb;
+              if (!(s.r >= 0.0) || !(s.g >= 0.0) || !(s.b >= 0.0)) s = vec3(0.0);
               acc += smoothstep(0.78, 1.0, dot(s, vec3(0.3, 0.55, 0.15))) * w;
               w *= 0.93;
               q += stepv;

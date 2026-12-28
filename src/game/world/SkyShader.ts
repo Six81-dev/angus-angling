@@ -57,9 +57,11 @@ export const SKY_FRAGMENT = /* glsl */ `
     float mu = max(dot(dir, L), 0.0);
 
     float up = clamp(h, 0.0, 1.0);
-    vec3 sky = mix(uHorizonColor, uTopColor, 1.0 - pow(1.0 - up, 2.6));
+    vec3 sky = mix(uHorizonColor, uTopColor, 1.0 - pow(max(1.0 - up, 0.0001), 2.6));
     // Scattering brightens the whole sunward side, tightest near the sun
-    sky += uSunColor * (0.10 * pow(mu, 3.0) + 0.22 * pow(mu, 14.0) + 0.55 * pow(mu, 180.0));
+    if (mu > 0.0001) {
+      sky += uSunColor * (0.10 * pow(mu, 3.0) + 0.22 * pow(mu, 14.0) + 0.55 * pow(mu, 180.0));
+    }
     sky = mix(sky, uSunColor * 14.0, smoothstep(0.99965, 0.99985, mu));
 
     if (h > 0.01) {
@@ -78,14 +80,17 @@ export const SKY_FRAGMENT = /* glsl */ `
         vec3 shade = mix(uTopColor, uHorizonColor, 0.55) * 0.55 + uCloudTint * 0.26;
         vec3 bright = uCloudTint * 0.62 + uSunColor * 0.52;
         vec3 cloud = mix(shade, bright, lit);
-        cloud += uSunColor * pow(mu, 9.0) * (1.0 - d) * 1.3; // silver lining
+        if (mu > 0.0001) {
+          cloud += uSunColor * pow(mu, 9.0) * (1.0 - d) * 1.3; // silver lining
+        }
         sky = mix(sky, cloud, d * smoothstep(0.01, 0.17, h) * 0.94);
       }
     }
     // Melt into the haze the terrain and water fade to
-    sky = mix(sky, uFogColor + uSunColor * 0.12 * pow(mu, 4.0), exp(-max(h, 0.0) * 13.0) * 0.8);
+    float sunHaze = mu > 0.0001 ? pow(mu, 4.0) : 0.0;
+    sky = mix(sky, uFogColor + uSunColor * 0.12 * sunHaze, exp(-max(h, 0.0) * 13.0) * 0.8);
     if (h < 0.0) sky = mix(sky, uBottomColor, clamp(-h * 3.5, 0.0, 1.0));
 
-    gl_FragColor = vec4(sky, 1.0);
+    gl_FragColor = vec4(clamp(sky, 0.0, 14.0), 1.0);
   }
 `;

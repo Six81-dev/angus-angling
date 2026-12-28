@@ -13,8 +13,8 @@ export class PlanarReflection {
   private readonly drawSize = new THREE.Vector2();
   private readonly bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
 
-  constructor() {
-    this.target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType });
+  constructor(type: THREE.TextureDataType = THREE.HalfFloatType) {
+    this.target = new THREE.WebGLRenderTarget(16, 16, { type });
   }
 
   public render(
@@ -25,6 +25,7 @@ export class PlanarReflection {
     scale: number
   ): void {
     renderer.getDrawingBufferSize(this.drawSize);
+    if (this.drawSize.x < 2 || this.drawSize.y < 2) return;
     const w = Math.max(64, Math.round(this.drawSize.x * scale));
     const h = Math.max(64, Math.round(this.drawSize.y * scale));
     if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h);

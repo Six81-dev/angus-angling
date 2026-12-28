@@ -754,7 +754,7 @@ export class Environment {
   private ospreys: OspreyEntry[] = [];
 
   // Shared reusable geometries for deterministic shoreline rebuilds
-  private readonly reflection = new PlanarReflection();
+  private readonly reflection: PlanarReflection;
   private reflectionFrame = 0;
   /** Small or submerged shoreline detail that would only cost time in the reflection. */
   private reflectionSkips: THREE.Object3D[] = [];
@@ -828,13 +828,27 @@ export class Environment {
   private underwaterFog: THREE.FogExp2;
   private elapsedTime = 0;
 
-  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+  constructor(
+    scene: THREE.Scene,
+    renderer: THREE.WebGLRenderer,
+    opts?: {
+      initialSpot?: SpotId;
+      initialWeather?: WeatherPreset;
+      rtType?: THREE.TextureDataType;
+      shadowMapSize?: number;
+    }
+  ) {
     this.scene = scene;
     this.renderer = renderer;
+    this.reflection = new PlanarReflection(opts?.rtType ?? THREE.HalfFloatType);
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
 
-    this.weatherSpec = WEATHER_SPECS.dawn();
+    const initSpot = opts?.initialSpot ?? 'walking-bridge';
+    const initWeather = opts?.initialWeather ?? 'dawn';
+    this.currentSpot = SPOTS[initSpot];
+    this.currentWeather = initWeather;
+    this.weatherSpec = WEATHER_SPECS[initWeather]();
     this.surfaceFog = new THREE.FogExp2(
       this.weatherSpec.fogColor,
       this.weatherSpec.fogDensity
@@ -863,7 +877,8 @@ export class Environment {
     );
     this.sunLight.position.copy(this.weatherSpec.sunDir).multiplyScalar(110);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = opts?.shadowMapSize ?? 2048;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 230;
     const d = 48;
@@ -939,8 +954,8 @@ export class Environment {
     this.group.add(this.godRaysGroup);
     this.scene.add(this.group);
 
-    this.applySpot(this.currentSpot.id);
-    this.applyWeather('dawn');
+    this.applySpot(initSpot);
+    this.applyWeather(initWeather);
   }
 
   private initSharedAssets(): void {
@@ -1050,7 +1065,8 @@ export class Environment {
             float wrapDiff = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
             wrapDiff *= wrapDiff;
             // Sun glowing through thin outer leaves when looking toward it
-            float through = pow(clamp(dot(-V, normalize(L + N * 0.25)), 0.0, 1.0), 3.0) * occ;
+            float tDot = clamp(dot(-V, normalize(L + N * 0.25)), 0.0, 1.0);
+            float through = tDot * tDot * tDot * occ;
             vec3 hemi = mix(uHemiGround, uHemiSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
 
             vec3 lit = albedo * hemi * mix(0.36, 1.3, occ);
@@ -1058,10 +1074,11 @@ export class Environment {
             lit += albedo * albedo * uSunColor * through * 3.2;
 
             float camDist = length(cameraPosition - vWorldPos);
-            float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+            float fd = camDist * uFogDensity;
+            float fogFactor = 1.0 - exp(-(fd * fd));
             lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-            gl_FragColor = vec4(lit, 1.0);
+            gl_FragColor = vec4(clamp(lit, 0.0, 12.0), 1.0);
           }
         `,
       });
@@ -1222,7 +1239,7 @@ export class Environment {
           float phase = instOrigin.x * 0.62 + instOrigin.z * 0.47;
 
           // Fluid traveling wave downstream with Saint John River current
-          float bend = pow(uv.y, 1.45);
+          float bend = pow(max(uv.y, 0.0001), 1.45);
           float streamLean = uCurrent * 0.62 * bend;
           float waveX = sin(uTime * 1.75 + phase - uv.y * 2.1) * 0.24 * bend;
           float waveZ = cos(uTime * 1.35 + phase * 1.25 - uv.y * 1.7) * 0.16 * bend;
@@ -1268,10 +1285,11 @@ ${WATER_OPTICS_GLSL}
           col = riverOptics(col, tex.rgb, vWorldPos, vec3(0.0, 1.0, 0.0));
 
           float camDist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+          float fd = camDist * uFogDensity;
+          float fogFactor = 1.0 - exp(-(fd * fd));
           col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(clamp(col, 0.0, 12.0), 1.0);
         }
       `,
     });
@@ -1374,8 +1392,10 @@ ${WATER_OPTICS_GLSL}
             if (sp.w > 0.005 && sp.z < 6.0) {
               float dist = length(p - sp.xy);
               float front = sp.z * 5.2;
-              float env = exp(-pow(dist - front, 2.0) * 0.42);
-              float trailing = exp(-pow(dist - (front - 1.35), 2.0) * 0.55) * 0.55;
+              float d1 = dist - front;
+              float env = exp(-(d1 * d1) * 0.42);
+              float d2 = dist - (front - 1.35);
+              float trailing = exp(-(d2 * d2) * 0.55) * 0.55;
               float ring = env * sin((dist - front) * 4.5) + trailing * sin((dist - front + 1.35) * 5.2);
               float decay = exp(-sp.z * 0.92);
               d += ring * decay * sp.w * 0.15;
@@ -1464,8 +1484,10 @@ ${WATER_OPTICS_GLSL}
               minSplashDist = min(minSplashDist, sDist);
               float sFront = sp.z * 5.2;
               float sDecay = exp(-sp.z * 0.95) * sp.w;
-              float outerRing = exp(-pow(sDist - sFront, 2.0) * 1.7);
-              float innerRing = exp(-pow(sDist - (sFront - 1.25), 2.0) * 2.3) * 0.65;
+              float sd1 = sDist - sFront;
+              float outerRing = exp(-(sd1 * sd1) * 1.7);
+              float sd2 = sDist - (sFront - 1.25);
+              float innerRing = exp(-(sd2 * sd2) * 2.3) * 0.65;
               float centerFoam = exp(-sDist * sDist * 0.85) * exp(-sp.z * 1.85) * 0.95;
               float ringBreak = 0.68 + 0.32 * sin(r0 * 3.8 + sDist * 4.5);
               splashFoam += (outerRing + innerRing + centerFoam) * ringBreak * sDecay;
@@ -1483,7 +1505,8 @@ ${WATER_OPTICS_GLSL}
             float bNorm = bDist2 / max(0.35, uFishBoil.w);
             float swirl = rippleNoise(p * 1.9 + vec2(uTime * 1.8, -uTime * 1.4));
             float core = exp(-bNorm * bNorm * 1.55);
-            float collar = exp(-pow(bNorm - 0.92, 2.0) * 7.5) * 0.8;
+            float bn = bNorm - 0.92;
+            float collar = exp(-(bn * bn) * 7.5) * 0.8;
             boilFoam = (core * (0.62 + 0.38 * swirl) + collar * (0.55 + 0.45 * abs(swirl))) * uFishBoil.z;
             if (bDist2 > 0.05) {
               splashGrad += (bVec / bDist2) * core * swirl * uFishBoil.z * 1.1;
@@ -1502,8 +1525,10 @@ ${WATER_OPTICS_GLSL}
               float armCenter = max(0.0, along) * 0.28 + 0.02;
               float armWidth = 0.024 + max(0.0, along) * 0.022;
               float armDist = abs(across - armCenter);
-              float vArm = exp(-pow(armDist / armWidth, 2.0) * 2.2);
-              float innerRipple = exp(-pow(abs(across - armCenter * 0.56) / (armWidth * 0.85), 2.0) * 2.6) * 0.42;
+              float aw1 = armDist / armWidth;
+              float vArm = exp(-(aw1 * aw1) * 2.2);
+              float aw2 = abs(across - armCenter * 0.56) / (armWidth * 0.85);
+              float innerRipple = exp(-(aw2 * aw2) * 2.6) * 0.42;
               float apex = exp(-dot(rel, rel) * 42.0) * 0.52;
               float fade = smoothstep(-0.08, 0.05, along) * (1.0 - smoothstep(0.35, 1.8, along));
               float froth = 0.72 + 0.28 * sin(along * 14.0 - uTime * 9.0 + r0 * 2.0);
@@ -1526,7 +1551,7 @@ ${WATER_OPTICS_GLSL}
           vec3 N = normalize(vec3(vNormal.xz * 1.1 + rip - splashGrad * 0.28, 1.0).xzy);
 
           // --- Riverbed under this point: depth drives the shoreline ---
-          float bedY = texture2D(uRiverMap, (p - uMapRect.xy) / uMapRect.zw).r;
+          float bedY = clamp(texture2D(uRiverMap, clamp((p - uMapRect.xy) / uMapRect.zw, 0.002, 0.998)).r, -30.0, 40.0);
           float depth = max(0.0, vWorldPos.y - bedY);
           float inMap = step(abs(p.x), 255.0);
 
@@ -1554,12 +1579,14 @@ ${WATER_OPTICS_GLSL}
 
           if (gl_FrontFacing) {
             float cosV = clamp(dot(N, V), 0.02, 1.0);
-            float fresnel = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+            float omc = 1.0 - cosV;
+            float omc2 = omc * omc;
+            float fresnel = 0.02 + 0.98 * omc2 * omc2 * omc;
             // Rough water never reaches a perfect mirror at grazing angles
             fresnel *= mix(1.0, 0.80, gust * smoothstep(6.0, 60.0, camDist));
 
             // Planar reflection, smeared vertically the way ripples stretch it
-            vec2 ruv = vReflect.xy / vReflect.w;
+            vec2 ruv = vReflect.xy / max(abs(vReflect.w), 0.0001);
             vec2 bend = vec2(N.x * 0.11, N.z * 0.10) * (0.35 + 0.65 * exp(-camDist * 0.012));
             float smear = 0.010 + 0.022 * gust;
             vec3 refl = texture2D(uReflection, clamp(ruv + bend, 0.002, 0.998)).rgb * 0.46;
@@ -1571,14 +1598,17 @@ ${WATER_OPTICS_GLSL}
             vec3 body = mix(uShallowColor, uDeepColor, smoothstep(0.3, 5.0, depth));
             float crest = clamp(vWorldPos.y * 5.0 + 0.4 + rip.x * 0.8, 0.0, 1.0);
             body *= 0.75 + 0.55 * max(L.y, 0.15);
-            body += uShallowColor * uSunColor * crest * pow(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0), 3.0) * 0.55;
+            float bDot = clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0);
+            body += uShallowColor * uSunColor * crest * (bDot * bDot * bDot) * 0.55;
 
             // Sun glitter: sharp glints close by, a broad shimmering path further out
             vec3 Ns = normalize(vec3(N.x * 1.25, N.y, N.z * 1.25));
             float rs = max(dot(reflect(-V, Ns), L), 0.0);
             float tight = mix(1400.0, 260.0, smoothstep(4.0, 90.0, camDist));
-            float glint = pow(rs, tight) * mix(16.0, 5.0, smoothstep(4.0, 90.0, camDist)) + pow(rs, 42.0) * 0.16;
-            vec3 spec = uSunColor * glint * uSunStrength;
+            float glint = rs > 0.001
+              ? pow(rs, tight) * mix(16.0, 5.0, smoothstep(4.0, 90.0, camDist)) + pow(rs, 42.0) * 0.16
+              : 0.0;
+            vec3 spec = min(uSunColor * glint * uSunStrength, vec3(12.0));
 
             // Shallow water shows the bed; deep water carries its own colour
             float bodyA = mix(1.0, 0.10 + 0.42 * smoothstep(0.2, 3.5, depth), inMap);
@@ -1592,11 +1622,15 @@ ${WATER_OPTICS_GLSL}
             color = mix(color, foamCol, fa);
             alpha = mix(alpha, 1.0, fa);
 
-            float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
-            vec3 haze = uFogColor + uSunColor * 0.12 * pow(clamp(dot(-V, L), 0.0, 1.0), 4.0);
+            float fd = camDist * uFogDensity;
+            float fogFactor = 1.0 - exp(-(fd * fd));
+            float hDot = clamp(dot(-V, L), 0.0, 1.0);
+            float hPow = hDot * hDot;
+            hPow = hPow * hPow;
+            vec3 haze = uFogColor + uSunColor * 0.12 * hPow;
             color = mix(color, haze, fogFactor);
             alpha = mix(alpha, 1.0, fogFactor);
-            gl_FragColor = vec4(max(color, 0.0), clamp(alpha, 0.0, 1.0));
+            gl_FragColor = vec4(clamp(color, 0.0, 12.0), clamp(alpha, 0.0, 1.0));
           } else {
             // From below: the sky squeezed into Snell's window, a mirror of the river outside it
             vec3 Nb = normalize(vec3(-N.x * 1.3, -N.y, -N.z * 1.3));
@@ -1604,19 +1638,23 @@ ${WATER_OPTICS_GLSL}
             vec3 T = refract(-V, Nb, 1.333);
             float open = step(0.0001, dot(T, T));
             float kT = clamp(T.y, 0.0, 1.0);
-            float F = mix(1.0, 0.02 + 0.98 * pow(1.0 - kT, 5.0), open);
+            float omk = 1.0 - kT;
+            float omk2 = omk * omk;
+            float F = mix(1.0, 0.02 + 0.98 * omk2 * omk2 * omk, open);
 
-            vec3 skyAbove = mix(uSkyHorizon, uSkyTop, pow(kT, 0.7)) * 1.05;
+            vec3 skyAbove = mix(uSkyHorizon, uSkyTop, pow(max(kT, 0.0001), 0.7)) * 1.05;
             float sunUp = clamp(dot(normalize(T + vec3(0.0, 0.0001, 0.0)), L), 0.0, 1.0);
-            skyAbove += uSunColor * (pow(sunUp, 220.0) * 9.0 + pow(sunUp, 12.0) * 0.55);
+            float sunGlow = sunUp > 0.001 ? (pow(sunUp, 220.0) * 9.0 + pow(sunUp, 12.0) * 0.55) : 0.0;
+            skyAbove += uSunColor * sunGlow;
 
             float web = min(texture2D(uCaustics, p * 0.19 + flow * 0.03).r, texture2D(uCaustics, p.yx * 0.23 - flow * 0.022).r);
             vec3 mirror = mix(uUnderwaterFogColor * 0.8, uShallowColor * 1.25, 0.30 + 0.45 * rip.y) + uShallowColor * web * 1.6;
             vec3 color = mix(skyAbove * vec3(0.80, 0.98, 0.94), max(mirror, 0.0), clamp(F, 0.0, 1.0));
             color += vec3(0.78, 0.94, 0.96) * clamp(splashFoam + boilFoam * 0.7 + lineWakeFoam * 0.28, 0.0, 1.0) * 0.85;
 
-            float fogFactor = 1.0 - exp(-pow(camDist * 0.044, 2.0));
-            gl_FragColor = vec4(mix(color, uUnderwaterFogColor, clamp(fogFactor, 0.0, 1.0)), 1.0);
+            float ufd = camDist * 0.044;
+            float fogFactor = 1.0 - exp(-(ufd * ufd));
+            gl_FragColor = vec4(clamp(mix(color, uUnderwaterFogColor, clamp(fogFactor, 0.0, 1.0)), 0.0, 12.0), 1.0);
           }
         }
       `,
@@ -1697,7 +1735,8 @@ ${WATER_OPTICS_GLSL}
 
           // Tangent-space normal perturbation from Nano Banana cobble normal map
           vec3 baseN = normalize(vWorldNormal);
-          vec3 T = normalize(vec3(1.0, 0.0, 0.0) - baseN * baseN.x);
+          vec3 tRaw = vec3(1.0, 0.0, 0.0) - baseN * baseN.x;
+          vec3 T = normalize(dot(tRaw, tRaw) > 0.0001 ? tRaw : vec3(0.0, 0.0, 1.0));
           vec3 B = normalize(cross(baseN, T));
           vec3 n1 = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
           vec3 n2 = texture2D(uNormalMap, uvMacro).xyz * 2.0 - 1.0;
@@ -1752,18 +1791,20 @@ ${WATER_OPTICS_GLSL}
 
           // Crisp wet granite specular highlights on shallow submerged pebbles & shoreline stones
           float wetFactor = clamp(1.0 - grassBlend, 0.0, 1.0) * (0.4 + 0.6 * (1.0 - smoothstep(0.2, 4.5, depth)));
-          float spec = pow(max(dot(litN, H), 0.0), 46.0) * 0.42 * wetFactor * shade;
+          float ndh = max(dot(litN, H), 0.0);
+          float spec = (ndh > 0.001 ? pow(ndh, 46.0) : 0.0) * 0.42 * wetFactor * shade;
           lit += uSunColor * spec;
 
           // Absorption, scattering and caustics below the surface
           float camDist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
+          float fd = camDist * uFogDensity;
+          float fogFactor = 1.0 - exp(-(fd * fd));
 
           lit = riverOptics(lit, albedo, vWorldPos, litN);
 
           lit = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
-          gl_FragColor = vec4(lit, 1.0);
+          gl_FragColor = vec4(clamp(lit, 0.0, 12.0), 1.0);
         }
       `,
     });
@@ -1806,11 +1847,11 @@ ${WATER_OPTICS_GLSL}
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         void main() {
-          float horiz = pow(clamp(sin(vUv.x * 3.14159), 0.0, 1.0), 2.4);
+          float horiz = pow(max(sin(vUv.x * 3.14159), 0.0001), 2.4);
           float vert = (1.0 - smoothstep(0.62, 1.0, vUv.y)) * smoothstep(0.0, 0.45, vUv.y);
           float shimmer = 0.65 + 0.35 * sin(vUv.x * 16.0 + uTime * 1.4) * cos(uTime * 0.7 + vUv.y * 4.0);
           vec3 V = normalize(cameraPosition - vWorldPos);
-          float angleFade = pow(abs(dot(normalize(vWorldNormal), V)), 1.4);
+          float angleFade = pow(max(abs(dot(normalize(vWorldNormal), V)), 0.0001), 1.4);
           float alpha = horiz * vert * shimmer * angleFade * uOpacity;
           gl_FragColor = vec4(uColor * alpha, alpha);
         }

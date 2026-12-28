@@ -36,6 +36,72 @@ import { AdvisorContext, SkipperAdvisor } from './SkipperAdvisor';
 
 const STORAGE_KEY = 'angus_angling_save_v1';
 
+interface RenderTargetCaps {
+  canHalfFloatRT: boolean;
+  composerSamples: number;
+}
+
+/**
+ * Probes WebGL2 render-target compatibility before allocating post-processing FBOs.
+ * Disables MSAA renderbuffers on touch/mobile GPUs (avoiding WEBGL_multisampled_render_to_texture
+ * + RGBA16F incomplete framebuffer black screens on Mali/Adreno/iOS drivers).
+ */
+function probeRenderTargetCapabilities(
+  renderer: THREE.WebGLRenderer,
+  isMobile: boolean
+): RenderTargetCaps {
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const hasHalfFloatExt = Boolean(
+    gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+  );
+
+  let canHalfFloatRT = false;
+  if (hasHalfFloatExt && typeof gl.RGBA16F === 'number' && typeof gl.HALF_FLOAT === 'number') {
+    const fbo = gl.createFramebuffer();
+    const tex = gl.createTexture();
+    if (fbo && tex) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 16, 16, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      canHalfFloatRT = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.deleteTexture(tex);
+      gl.deleteFramebuffer(fbo);
+    }
+  }
+
+  let composerSamples = 0;
+  if (
+    !isMobile &&
+    !gl.getExtension('WEBGL_multisampled_render_to_texture') &&
+    typeof gl.renderbufferStorageMultisample === 'function'
+  ) {
+    const desired = renderer.getPixelRatio() >= 2 ? 2 : 4;
+    const internalFormat = canHalfFloatRT ? gl.RGBA16F : gl.RGBA8;
+    const fbo = gl.createFramebuffer();
+    const rb = gl.createRenderbuffer();
+    if (fbo && rb) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, desired, internalFormat, 16, 16);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+        composerSamples = desired;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.deleteRenderbuffer(rb);
+      gl.deleteFramebuffer(fbo);
+    }
+  }
+
+  return { canHalfFloatRT, composerSamples };
+}
+
 export class GameEngine {
   private readonly container: HTMLElement;
   private readonly onStateUpdate: (state: HUDState) => void;
@@ -45,6 +111,9 @@ export class GameEngine {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly gradePass = new GradePass();
+  private useComposer = true;
+  private checkedComposerHealth = false;
+  private contextLost = false;
   private qualityLevel = 0;
   private frameMsAvg = 16;
   private slowFor = 0;
@@ -60,6 +129,7 @@ export class GameEngine {
   private readonly aimReticle: THREE.Group;
   private readonly raycaster = new THREE.Raycaster();
   private readonly waterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly tmpRendererSize = new THREE.Vector2();
 
   private rafId = 0;
   private lastFrameMs = 0;
@@ -165,13 +235,21 @@ export class GameEngine {
 
     this.loadSave();
 
+    const isMobile = window.matchMedia('(pointer: coarse)').matches;
+    this.qualityLevel = isMobile ? 1 : 0;
+    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
+    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
+    const initDpr = Math.min(window.devicePixelRatio || 1, cap) * scale;
+    const initW = Math.max(1, container.clientWidth || window.innerWidth);
+    const initH = Math.max(1, container.clientHeight || window.innerHeight);
+
     // Renderer configured for realistic PBR, crisp shadows, and filmic tone mapping
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.setPixelRatio(initDpr);
+    this.renderer.setSize(initW, initH);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -179,30 +257,39 @@ export class GameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
+    const caps = probeRenderTargetCapabilities(this.renderer, isMobile);
+    const rtType = caps.canHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
     this.scene = new THREE.Scene();
-    this.cameraCtrl = new CameraController(
-      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight)
-    );
+    this.cameraCtrl = new CameraController(initW / initH);
 
     // Subtle AAA post-processing bloom for sun glitter on river, metallic Lowe clearcoat, and spinner flash
-    this.composer = new EffectComposer(this.renderer);
+    const composerRT = new THREE.WebGLRenderTarget(initW, initH, { type: rtType });
+    this.composer = new EffectComposer(this.renderer, composerRT);
+    this.composer.setPixelRatio(initDpr);
     this.composer.addPass(new RenderPass(this.scene, this.cameraCtrl.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)),
-      0.3,
-      0.55,
-      0.92
-    );
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.3, 0.55, 0.92);
+    this.bloomPass.enabled = caps.canHalfFloatRT;
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
     this.composer.addPass(this.gradePass);
-    // The canvas's own antialiasing is lost once we render to a texture, so ask for it here.
-    // Only the buffer the scene is drawn into needs the extra samples.
-    this.composer.renderTarget2.samples = this.renderer.getPixelRatio() >= 2 ? 2 : 4;
+    // Only apply MSAA to the scene buffer when the GPU supports it cleanly
+    if (caps.composerSamples > 0) {
+      this.composer.renderTarget2.samples = caps.composerSamples;
+    }
 
-    this.env = new Environment(this.scene, this.renderer);
-    this.env.applySpot(this.spotId);
-    this.env.applyWeather(this.weather);
+    this.env = new Environment(this.scene, this.renderer, {
+      initialSpot: this.spotId,
+      initialWeather: this.weather,
+      rtType,
+      shadowMapSize: isMobile ? 1024 : 2048,
+    });
+    this.env.reflectionQuality = [
+      { every: 1, scale: 0.5 },
+      { every: 1, scale: 0.4 },
+      { every: 2, scale: 0.35 },
+      { every: 3, scale: 0.3 },
+    ][this.qualityLevel];
     this.gradePass.setLook(this.weather);
 
     this.boat = new LoweBoat();
@@ -220,8 +307,6 @@ export class GameEngine {
     this.scene.add(this.aimReticle);
 
     this.bindEvents();
-    // Phones and tablets start one step down
-    if (window.matchMedia('(pointer: coarse)').matches) this.setQuality(1);
     this.emitHud();
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
@@ -891,10 +976,23 @@ export class GameEngine {
     window.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('wheel', this.handleWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', this.handleContextLost);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('resize', this.handleResize);
   }
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+
+  private handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.checkedComposerHealth = false;
+    this.handleResize();
+  };
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.phase === 'landed' && this.trophyDragging) {
@@ -1031,13 +1129,16 @@ export class GameEngine {
       { every: 2, scale: 0.35 },
       { every: 3, scale: 0.3 },
     ][this.qualityLevel];
-    if (this.qualityLevel >= 2) this.composer.renderTarget2.samples = 0;
+    if (this.qualityLevel >= 2 && this.composer.renderTarget2.samples !== 0) {
+      this.composer.renderTarget2.samples = 0;
+      this.composer.renderTarget2.dispose();
+    }
     this.handleResize();
   }
 
   private handleResize = (): void => {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     this.bloomPass.resolution.set(w, h);
@@ -1609,11 +1710,53 @@ export class GameEngine {
       this.boat.updateLowranceDisplay(boatDepthFt);
     }
 
+    if (this.contextLost) {
+      if (nowMs - this.lastHudEmit > 50) {
+        this.lastHudEmit = nowMs;
+        this.emitHud();
+      }
+      return;
+    }
+
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    if (cw > 0 && ch > 0) {
+      const sz = this.renderer.getSize(this.tmpRendererSize);
+      if (Math.abs(sz.x - cw) > 1 || Math.abs(sz.y - ch) > 1) {
+        this.handleResize();
+      }
+    }
+
     const cam = this.cameraCtrl.camera;
     const sun = this.env.getSun();
     this.env.renderReflection(cam, [this.fishSystem.group, this.aimReticle]);
     this.gradePass.sync(cam, sun.dir, sun.color, this.isUnderwater, this.elapsedTime, rawDt);
-    this.composer.render();
+    if (this.useComposer) {
+      try {
+        if (!this.checkedComposerHealth) {
+          const gl = this.renderer.getContext();
+          while (gl.getError() !== gl.NO_ERROR) {
+            // Drain prior errors before checking post-processing pass health
+          }
+          this.composer.render();
+          const err = gl.getError();
+          this.checkedComposerHealth = true;
+          if (err === gl.INVALID_FRAMEBUFFER_OPERATION || err === gl.OUT_OF_MEMORY) {
+            console.warn('[Angus Angling] Post-processing FBO failed (gl error ' + err + '); falling back to direct rendering.');
+            this.useComposer = false;
+            this.renderer.render(this.scene, cam);
+          }
+        } else {
+          this.composer.render();
+        }
+      } catch (err) {
+        console.warn('[Angus Angling] Post-processing threw an error; falling back to direct rendering.', err);
+        this.useComposer = false;
+        this.renderer.render(this.scene, cam);
+      }
+    } else {
+      this.renderer.render(this.scene, cam);
+    }
     this.governQuality(rawDt * 1000);
 
     // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
@@ -1757,6 +1900,8 @@ export class GameEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('wheel', this.handleWheel);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('resize', this.handleResize);
