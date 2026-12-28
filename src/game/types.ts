@@ -258,6 +258,7 @@ export interface HUDState {
   skipperHasFreshTip: boolean;
   actionCallout: ActionCallout | null;
   weatherBiteNote: string;
+  renderDiagTag?: string;
 }
 
 export type FightMode = 'arcade' | 'realistic';

@@ -31,13 +31,27 @@ const hud = new HUD(hudRoot, {
   onSkipperAction: (action) => engine.executeSkipperAction(action),
 });
 
-engine = new GameEngine(
-  canvasMount,
-  (state) => hud.render(state),
-  (submerged) => hud.triggerUnderwaterTransition(submerged)
-);
+try {
+  engine = new GameEngine(
+    canvasMount,
+    (state) => hud.render(state),
+    (submerged) => hud.triggerUnderwaterTransition(submerged)
+  );
+} catch (err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error('[Angus Angling] Failed to initialize 3D engine:', err);
+  hudRoot.innerHTML = `
+    <div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:#081217;color:#f5ebd4;font-family:system-ui,sans-serif;text-align:center;">
+      <div style="max-width:420px;border:2px solid #c8943a;border-radius:12px;padding:20px;background:#111b1d;">
+        <h2 style="margin:0 0 8px;font-size:18px;letter-spacing:0.06em;">3D Renderer Unavailable</h2>
+        <p style="margin:0 0 12px;font-size:13px;color:#c8bfa8;line-height:1.45;">Your browser could not start the WebGL2 3D river scene.</p>
+        <pre style="margin:0;padding:10px;border-radius:8px;background:#0a1113;color:#ecc46e;font-size:11px;white-space:pre-wrap;word-break:break-word;text-align:left;">${msg.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] || c))}</pre>
+      </div>
+    </div>
+  `;
+}
 
 window.addEventListener('beforeunload', () => {
-  engine.dispose();
+  if (engine) engine.dispose();
   hud.dispose();
 });

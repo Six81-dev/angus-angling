@@ -58,7 +58,6 @@ function loadTex(
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(opts.repeatX ?? 1, opts.repeatY ?? 1);
   }
-  tex.needsUpdate = true;
   cache.set(key, tex);
   return tex;
 }

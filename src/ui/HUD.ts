@@ -434,6 +434,13 @@ export class HUD {
       if (fullLabel && fullLabel.textContent !== nextFull) fullLabel.textContent = nextFull;
       if (shortLabel && shortLabel.textContent !== nextShort) shortLabel.textContent = nextShort;
     }
+
+    const metaEl = this.root.querySelector<HTMLElement>('.title-meta');
+    if (metaEl && this.lastState) {
+      const diag = this.lastState.renderDiagTag ? ` · ${this.lastState.renderDiagTag}` : '';
+      const metaText = `Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r5${diag}`;
+      if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+    }
   }
 
   private syncTacklePreview(state: HUDState): void {
@@ -525,7 +532,8 @@ export class HUD {
 
     const joshImg = curtain.querySelector('.splash-josh-crest') as HTMLImageElement | null;
 
-    // Use clamped rAF delta time (max 50ms/frame) so WebGL shader compile pauses NEVER skip the intro!
+    // Use clamped rAF delta time (max 180ms/frame) + hard wall-clock ceiling so slow mobile WebGL never hangs on darkness
+    const introStartWallMs = performance.now();
     let elapsedMs = 0;
     let lastTs = 0;
     let warmupFrames = 2;
@@ -534,6 +542,10 @@ export class HUD {
 
     const tick = (now: number): void => {
       if (!this.introActive || !myOverlay.isConnected) return;
+      if (now - introStartWallMs > 8500) {
+        this.finishTitleSplashIntro(false);
+        return;
+      }
       if (warmupFrames > 0) {
         const joshReady = !joshImg || (joshImg.complete && joshImg.naturalWidth > 0);
         const portraitReady = portrait.complete && portrait.naturalWidth > 0;
@@ -553,7 +565,7 @@ export class HUD {
       }
 
       if (lastTs === 0) lastTs = now;
-      elapsedMs += Math.min(50, Math.max(0, now - lastTs));
+      elapsedMs += Math.min(180, Math.max(0, now - lastTs));
       lastTs = now;
 
       // Act 1 — Stage 1: Skipper Josh emblem emerges out of darkness (+60ms)
@@ -710,7 +722,7 @@ export class HUD {
               <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
             </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon</div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r5${s.renderDiagTag ? ` · ${s.renderDiagTag}` : ''}</div>
           </div>
         </div>
       `;

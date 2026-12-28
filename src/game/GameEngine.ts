@@ -59,16 +59,22 @@ function probeRenderTargetCapabilities(
   if (hasHalfFloatExt && typeof gl.RGBA16F === 'number' && typeof gl.HALF_FLOAT === 'number') {
     const fbo = gl.createFramebuffer();
     const tex = gl.createTexture();
-    if (fbo && tex) {
+    const depthRb = gl.createRenderbuffer();
+    if (fbo && tex && depthRb) {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 16, 16, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 16, 16);
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
       canHalfFloatRT = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
       gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.deleteRenderbuffer(depthRb);
       gl.deleteTexture(tex);
       gl.deleteFramebuffer(fbo);
     }
@@ -113,6 +119,9 @@ export class GameEngine {
   private readonly gradePass = new GradePass();
   private useComposer = true;
   private checkedComposerHealth = false;
+  private renderFrameCount = 0;
+  private blackFrameChecked = false;
+  private renderDiagTag = '';
   private contextLost = false;
   private qualityLevel = 0;
   private frameMsAvg = 16;
@@ -235,7 +244,10 @@ export class GameEngine {
 
     this.loadSave();
 
-    const isMobile = window.matchMedia('(pointer: coarse)').matches;
+    const isMobile =
+      window.matchMedia('(any-pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0 ||
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     this.qualityLevel = isMobile ? 1 : 0;
     const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
     const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
@@ -258,6 +270,7 @@ export class GameEngine {
     container.appendChild(this.renderer.domElement);
 
     const caps = probeRenderTargetCapabilities(this.renderer, isMobile);
+    this.renderer.resetState();
     const rtType = caps.canHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
 
     this.scene = new THREE.Scene();
@@ -991,8 +1004,33 @@ export class GameEngine {
   private handleContextRestored = (): void => {
     this.contextLost = false;
     this.checkedComposerHealth = false;
+    this.blackFrameChecked = false;
+    this.renderFrameCount = 0;
     this.handleResize();
   };
+
+  private isBackbufferBlack(): boolean {
+    const gl = this.renderer.getContext();
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    if (w < 4 || h < 4) return false;
+    const px = new Uint8Array(4);
+    const pts: [number, number][] = [
+      [0.5, 0.85],
+      [0.5, 0.5],
+      [0.85, 0.5],
+      [0.2, 0.5],
+      [0.5, 0.15],
+    ];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (const [fx, fy] of pts) {
+      gl.readPixels(Math.floor(w * fx), Math.floor(h * fy), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      if (px[0] + px[1] + px[2] > 6) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.phase === 'landed' && this.trophyDragging) {
@@ -1757,6 +1795,39 @@ export class GameEngine {
     } else {
       this.renderer.render(this.scene, cam);
     }
+
+    this.renderFrameCount++;
+    if (!this.blackFrameChecked && this.renderFrameCount >= 3) {
+      this.blackFrameChecked = true;
+      if (this.isBackbufferBlack()) {
+        if (this.useComposer && (this.bloomPass.enabled || this.gradePass.enabled)) {
+          this.bloomPass.enabled = false;
+          this.gradePass.enabled = false;
+          this.composer.render();
+          if (!this.isBackbufferBlack()) {
+            this.renderDiagTag = 'lite-post';
+          }
+        }
+        if (!this.renderDiagTag && this.useComposer && this.isBackbufferBlack()) {
+          this.useComposer = false;
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, cam);
+          if (!this.isBackbufferBlack()) {
+            this.renderDiagTag = 'direct-gl';
+          }
+        }
+        if (!this.renderDiagTag && this.isBackbufferBlack()) {
+          this.env.disableReflection();
+          this.renderer.shadowMap.enabled = false;
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, cam);
+          this.renderDiagTag = 'safe-gl';
+        }
+        console.warn(`[Angus Angling] Black frame detected on startup; switched to fallback mode: ${this.renderDiagTag}`);
+        this.emitHud();
+      }
+    }
+
     this.governQuality(rawDt * 1000);
 
     // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
@@ -1889,6 +1960,7 @@ export class GameEngine {
       skipperHasFreshTip: this.skipper.getHasFreshTip(),
       actionCallout: this.actionCallout,
       weatherBiteNote: WEATHER_ECOLOGY[this.weather].biteNote,
+      renderDiagTag: this.renderDiagTag,
     });
   }
 

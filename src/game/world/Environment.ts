@@ -755,6 +755,8 @@ export class Environment {
 
   // Shared reusable geometries for deterministic shoreline rebuilds
   private readonly reflection: PlanarReflection;
+  private readonly canHalfFloatRT: boolean;
+  private reflectionEnabled = true;
   private reflectionFrame = 0;
   /** Small or submerged shoreline detail that would only cost time in the reflection. */
   private reflectionSkips: THREE.Object3D[] = [];
@@ -840,6 +842,7 @@ export class Environment {
   ) {
     this.scene = scene;
     this.renderer = renderer;
+    this.canHalfFloatRT = (opts?.rtType ?? THREE.HalfFloatType) === THREE.HalfFloatType;
     this.reflection = new PlanarReflection(opts?.rtType ?? THREE.HalfFloatType);
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
@@ -3789,6 +3792,7 @@ ${WATER_OPTICS_GLSL}
    * so the metallic crimson Lowe hull, chrome hardware, spinner blades, and wet fish scales reflect realistically.
    */
   private rebuildEnvironmentMap(): void {
+    if (!this.canHalfFloatRT) return;
     const envScene = new THREE.Scene();
     const geo = new THREE.SphereGeometry(20, 32, 24);
     envScene.add(new THREE.Mesh(geo, this.skyMesh.material as THREE.ShaderMaterial));
@@ -3818,10 +3822,14 @@ ${WATER_OPTICS_GLSL}
     geo.dispose();
   }
 
+  public disableReflection(): void {
+    this.reflectionEnabled = false;
+  }
+
   /** Call once per frame before the main render. */
   public renderReflection(camera: THREE.PerspectiveCamera, alsoHide: THREE.Object3D[]): void {
     const q = this.reflectionQuality;
-    if (!this.skyMesh.visible || this.reflectionFrame++ % q.every !== 0) return;
+    if (!this.reflectionEnabled || !this.skyMesh.visible || this.reflectionFrame++ % q.every !== 0) return;
     this.reflection.render(
       this.renderer,
       this.scene,
