@@ -438,7 +438,7 @@ export class HUD {
     const metaEl = this.root.querySelector<HTMLElement>('.title-meta');
     if (metaEl && this.lastState) {
       const diag = this.lastState.renderDiagTag ? ` · ${this.lastState.renderDiagTag}` : '';
-      const metaText = `Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r5${diag}`;
+      const metaText = `Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r6${diag}`;
       if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
     }
   }
@@ -722,7 +722,7 @@ export class HUD {
               <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
             </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r5${s.renderDiagTag ? ` · ${s.renderDiagTag}` : ''}</div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r6${s.renderDiagTag ? ` · ${s.renderDiagTag}` : ''}</div>
           </div>
         </div>
       `;

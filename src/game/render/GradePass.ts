@@ -14,6 +14,7 @@ export class GradePass extends ShaderPass {
   private readonly ndc = new THREE.Vector3();
   private readonly fwd = new THREE.Vector3();
   private shaftGain = 0.4;
+  private shaftsEnabled = true;
 
   constructor() {
     super({
@@ -112,6 +113,11 @@ export class GradePass extends ShaderPass {
     this.shaftGain = k.shafts;
   }
 
+  public setShaftsEnabled(enabled: boolean): void {
+    this.shaftsEnabled = enabled;
+    if (!enabled) this.uniforms.uShafts.value = 0;
+  }
+
   public sync(
     camera: THREE.PerspectiveCamera,
     sunDir: THREE.Vector3,
@@ -130,7 +136,7 @@ export class GradePass extends ShaderPass {
     u.uSunUv.value.set(this.ndc.x * 0.5 + 0.5, this.ndc.y * 0.5 + 0.5);
     const off = Math.max(Math.abs(this.ndc.x), Math.abs(this.ndc.y));
     const vis = facing > 0.1 ? 1 - THREE.MathUtils.smoothstep(off, 1.0, 1.7) : 0;
-    u.uShafts.value = vis * this.shaftGain * (underwater ? 0.6 : 1);
+    u.uShafts.value = this.shaftsEnabled ? vis * this.shaftGain * (underwater ? 0.6 : 1) : 0;
     u.uSunColor.value.copy(sunColor);
   }
 }

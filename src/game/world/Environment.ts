@@ -756,6 +756,7 @@ export class Environment {
   // Shared reusable geometries for deterministic shoreline rebuilds
   private readonly reflection: PlanarReflection;
   private readonly canHalfFloatRT: boolean;
+  private readonly isMobile: boolean;
   private reflectionEnabled = true;
   private reflectionFrame = 0;
   /** Small or submerged shoreline detail that would only cost time in the reflection. */
@@ -838,10 +839,13 @@ export class Environment {
       initialWeather?: WeatherPreset;
       rtType?: THREE.TextureDataType;
       shadowMapSize?: number;
+      isMobile?: boolean;
     }
   ) {
     this.scene = scene;
     this.renderer = renderer;
+    this.isMobile = Boolean(opts?.isMobile);
+    this.reflectionEnabled = !this.isMobile;
     this.canHalfFloatRT = (opts?.rtType ?? THREE.HalfFloatType) === THREE.HalfFloatType;
     this.reflection = new PlanarReflection(opts?.rtType ?? THREE.HalfFloatType);
     this.pmrem = new THREE.PMREMGenerator(renderer);
@@ -1325,7 +1329,9 @@ ${WATER_OPTICS_GLSL}
   }
 
   private buildWaterSurface(): void {
-    const geo = new THREE.PlaneGeometry(2, 2, 130, 120);
+    const segX = this.isMobile ? 72 : 130;
+    const segZ = this.isMobile ? 64 : 120;
+    const geo = new THREE.PlaneGeometry(2, 2, segX, segZ);
     geo.rotateX(-Math.PI / 2);
     // Pack vertices around the boat so splashes and swell stay smooth up close
     const wp = geo.getAttribute('position') as THREE.BufferAttribute;
@@ -1348,6 +1354,7 @@ ${WATER_OPTICS_GLSL}
       uFogColor: { value: this.weatherSpec.fogColor.clone() },
       uFogDensity: { value: this.weatherSpec.fogDensity },
       uReflection: { value: this.reflection.target.texture },
+      uHasReflection: { value: this.reflectionEnabled ? 1.0 : 0.0 },
       uReflectMatrix: { value: this.reflection.matrix },
       uWaterNormal: { value: getWaterNormalTexture() },
       uCaustics: waterOptics.uCaustics,
@@ -1449,6 +1456,7 @@ ${WATER_OPTICS_GLSL}
         uniform vec2 uLineWakePos;
         uniform vec2 uLineWakeDir;
         uniform sampler2D uReflection;
+        uniform float uHasReflection;
         uniform sampler2D uWaterNormal;
         uniform sampler2D uCaustics;
         uniform sampler2D uRiverMap;
@@ -1588,14 +1596,21 @@ ${WATER_OPTICS_GLSL}
             // Rough water never reaches a perfect mirror at grazing angles
             fresnel *= mix(1.0, 0.80, gust * smoothstep(6.0, 60.0, camDist));
 
-            // Planar reflection, smeared vertically the way ripples stretch it
-            vec2 ruv = vReflect.xy / max(abs(vReflect.w), 0.0001);
-            vec2 bend = vec2(N.x * 0.11, N.z * 0.10) * (0.35 + 0.65 * exp(-camDist * 0.012));
-            float smear = 0.010 + 0.022 * gust;
-            vec3 refl = texture2D(uReflection, clamp(ruv + bend, 0.002, 0.998)).rgb * 0.46;
-            refl += texture2D(uReflection, clamp(ruv + bend * 1.35 + vec2(0.0, smear), 0.002, 0.998)).rgb * 0.30;
-            refl += texture2D(uReflection, clamp(ruv + bend * 0.7 - vec2(0.0, smear), 0.002, 0.998)).rgb * 0.24;
-            refl = min(refl, vec3(1.6));
+            // Planar reflection (desktop) or analytical sky gradient reflection (mobile / safe mode)
+            vec3 refl;
+            if (uHasReflection > 0.5) {
+              vec2 ruv = vReflect.xy / max(abs(vReflect.w), 0.0001);
+              vec2 bend = vec2(N.x * 0.11, N.z * 0.10) * (0.35 + 0.65 * exp(-camDist * 0.012));
+              float smear = 0.010 + 0.022 * gust;
+              refl = texture2D(uReflection, clamp(ruv + bend, 0.002, 0.998)).rgb * 0.46;
+              refl += texture2D(uReflection, clamp(ruv + bend * 1.35 + vec2(0.0, smear), 0.002, 0.998)).rgb * 0.30;
+              refl += texture2D(uReflection, clamp(ruv + bend * 0.7 - vec2(0.0, smear), 0.002, 0.998)).rgb * 0.24;
+              refl = min(refl, vec3(1.6));
+            } else {
+              vec3 R = reflect(-V, N);
+              float ry = clamp(R.y, 0.0, 1.0);
+              refl = mix(uSkyHorizon, uSkyTop, pow(max(ry, 0.0001), 0.65)) * 0.92;
+            }
 
             // Light scattered back out of the river itself
             vec3 body = mix(uShallowColor, uDeepColor, smoothstep(0.3, 5.0, depth));
@@ -1669,7 +1684,9 @@ ${WATER_OPTICS_GLSL}
   }
 
   private buildRiverbed(): void {
-    const geo = new THREE.PlaneGeometry(2, 2, 160, 130);
+    const segX = this.isMobile ? 84 : 160;
+    const segZ = this.isMobile ? 70 : 130;
+    const geo = new THREE.PlaneGeometry(2, 2, segX, segZ);
     geo.rotateX(-Math.PI / 2);
     const bp = geo.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < bp.count; i++) {
@@ -3160,8 +3177,9 @@ ${WATER_OPTICS_GLSL}
     const rng = createSeededRng(spot.depthSeed + 11.7);
 
     const scene = spot.scene;
-    const spruceMax = Math.round(260 * scene.spruce);
-    const mapleMax = Math.round(170 * scene.maple);
+    const density = this.isMobile ? 0.45 : 1.0;
+    const spruceMax = Math.max(24, Math.round(260 * scene.spruce * density));
+    const mapleMax = Math.max(18, Math.round(170 * scene.maple * density));
     const spruceTrunks = new THREE.InstancedMesh(this.spruceTrunkGeo, this.spruceTrunkMat, spruceMax);
     const spruceCrowns = new THREE.InstancedMesh(this.spruceCrownGeo, this.spruceFoliageMat, spruceMax);
     const mapleTrunks = new THREE.InstancedMesh(this.mapleTrunkGeo, this.mapleTrunkMat, mapleMax);
@@ -3824,6 +3842,9 @@ ${WATER_OPTICS_GLSL}
 
   public disableReflection(): void {
     this.reflectionEnabled = false;
+    if (this.waterUniforms?.uHasReflection) {
+      this.waterUniforms.uHasReflection.value = 0.0;
+    }
   }
 
   /** Call once per frame before the main render. */

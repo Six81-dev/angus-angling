@@ -115,7 +115,7 @@ export class GameEngine {
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly composer: EffectComposer;
-  private readonly bloomPass: UnrealBloomPass;
+  private readonly bloomPass: UnrealBloomPass | null = null;
   private readonly gradePass = new GradePass();
   private useComposer = true;
   private checkedComposerHealth = false;
@@ -249,8 +249,8 @@ export class GameEngine {
       navigator.maxTouchPoints > 0 ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     this.qualityLevel = isMobile ? 1 : 0;
-    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
-    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
+    const cap = [2, 1.25, 1.05, 0.85][this.qualityLevel];
+    const scale = [1, 0.95, 0.85, 0.72][this.qualityLevel];
     const initDpr = Math.min(window.devicePixelRatio || 1, cap) * scale;
     const initW = Math.max(1, container.clientWidth || window.innerWidth);
     const initH = Math.max(1, container.clientHeight || window.innerHeight);
@@ -277,14 +277,17 @@ export class GameEngine {
     this.cameraCtrl = new CameraController(initW / initH);
 
     // Subtle AAA post-processing bloom for sun glitter on river, metallic Lowe clearcoat, and spinner flash
+    // Skip instantiating UnrealBloomPass on mobile to eliminate 11 HalfFloat FBOs & 13 fullscreen passes/frame
     const composerRT = new THREE.WebGLRenderTarget(initW, initH, { type: rtType });
     this.composer = new EffectComposer(this.renderer, composerRT);
     this.composer.setPixelRatio(initDpr);
     this.composer.addPass(new RenderPass(this.scene, this.cameraCtrl.camera));
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.3, 0.55, 0.92);
-    this.bloomPass.enabled = caps.canHalfFloatRT;
-    this.composer.addPass(this.bloomPass);
+    if (!isMobile && caps.canHalfFloatRT) {
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.3, 0.55, 0.92);
+      this.composer.addPass(this.bloomPass);
+    }
     this.composer.addPass(new OutputPass());
+    this.gradePass.setShaftsEnabled(!isMobile);
     this.composer.addPass(this.gradePass);
     // Only apply MSAA to the scene buffer when the GPU supports it cleanly
     if (caps.composerSamples > 0) {
@@ -295,7 +298,8 @@ export class GameEngine {
       initialSpot: this.spotId,
       initialWeather: this.weather,
       rtType,
-      shadowMapSize: isMobile ? 1024 : 2048,
+      shadowMapSize: isMobile ? 512 : 2048,
+      isMobile,
     });
     this.env.reflectionQuality = [
       { every: 1, scale: 0.5 },
@@ -999,6 +1003,12 @@ export class GameEngine {
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
     this.contextLost = true;
+    this.renderDiagTag = 'ctx-lost';
+    // Ensure context restoration returns in ultra-safe lightweight mode
+    this.useComposer = false;
+    this.env.disableReflection();
+    this.renderer.shadowMap.enabled = false;
+    this.emitHud();
   };
 
   private handleContextRestored = (): void => {
@@ -1006,14 +1016,20 @@ export class GameEngine {
     this.checkedComposerHealth = false;
     this.blackFrameChecked = false;
     this.renderFrameCount = 0;
+    this.renderDiagTag = 'restored';
     this.handleResize();
+    this.emitHud();
   };
 
   private isBackbufferBlack(): boolean {
     const gl = this.renderer.getContext();
     const w = gl.drawingBufferWidth;
     const h = gl.drawingBufferHeight;
-    if (w < 4 || h < 4) return false;
+    if (w < 4 || h < 4) {
+      this.renderDiagTag = `sz:${w}x${h}`;
+      this.handleResize();
+      return true;
+    }
     const px = new Uint8Array(4);
     const pts: [number, number][] = [
       [0.5, 0.85],
@@ -1025,7 +1041,7 @@ export class GameEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     for (const [fx, fy] of pts) {
       gl.readPixels(Math.floor(w * fx), Math.floor(h * fy), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      if (px[0] + px[1] + px[2] > 6) {
+      if (px[3] > 0 && px[0] + px[1] + px[2] > 6) {
         return false;
       }
     }
@@ -1157,8 +1173,8 @@ export class GameEngine {
     this.qualityLevel = level;
     this.slowFor = 0;
     this.frameMsAvg = 16;
-    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
-    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
+    const cap = [2, 1.25, 1.05, 0.85][this.qualityLevel];
+    const scale = [1, 0.95, 0.85, 0.72][this.qualityLevel];
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * scale);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.env.reflectionQuality = [
@@ -1179,12 +1195,13 @@ export class GameEngine {
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.bloomPass.resolution.set(w, h);
+    this.bloomPass?.resolution.set(w, h);
     this.cameraCtrl.resize(w / h);
   };
 
   private loop = (nowMs: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
+    try {
     const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
@@ -1748,8 +1765,12 @@ export class GameEngine {
       this.boat.updateLowranceDisplay(boatDepthFt);
     }
 
-    if (this.contextLost) {
-      if (nowMs - this.lastHudEmit > 50) {
+    if (this.contextLost || this.renderer.getContext().isContextLost()) {
+      if (!this.contextLost) {
+        this.contextLost = true;
+        this.renderDiagTag = 'ctx-lost';
+        this.emitHud();
+      } else if (nowMs - this.lastHudEmit > 50) {
         this.lastHudEmit = nowMs;
         this.emitHud();
       }
@@ -1800,8 +1821,8 @@ export class GameEngine {
     if (!this.blackFrameChecked && this.renderFrameCount >= 3) {
       this.blackFrameChecked = true;
       if (this.isBackbufferBlack()) {
-        if (this.useComposer && (this.bloomPass.enabled || this.gradePass.enabled)) {
-          this.bloomPass.enabled = false;
+        if (this.useComposer && (this.bloomPass?.enabled || this.gradePass.enabled)) {
+          if (this.bloomPass) this.bloomPass.enabled = false;
           this.gradePass.enabled = false;
           this.composer.render();
           if (!this.isBackbufferBlack()) {
@@ -1833,6 +1854,12 @@ export class GameEngine {
     // Throttle React/DOM HUD emission to ~20 Hz for buttery 60fps 3D rendering
     if (nowMs - this.lastHudEmit > 50) {
       this.lastHudEmit = nowMs;
+      this.emitHud();
+    }
+    } catch (err) {
+      const msg = (err instanceof Error ? err.message : String(err)).slice(0, 36);
+      this.renderDiagTag = `err:${msg}`;
+      console.error('[Angus Angling] Render loop error:', err);
       this.emitHud();
     }
   };
