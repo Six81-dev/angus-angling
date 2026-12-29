@@ -259,6 +259,24 @@ export interface HUDState {
   actionCallout: ActionCallout | null;
   weatherBiteNote: string;
   renderDiagTag?: string;
+  // Star-drag wrestling & after-action debrief
+  lineStrain: number; // 0..1 danger buildup before snap
+  idealDragMin: number; // 0.1..0.95
+  idealDragMax: number; // 0.1..0.95
+  dragSlipping: boolean;
+  dragPrompt: 'ok' | 'loosen' | 'tighten';
+  afterActionDebrief: AfterActionDebrief | null;
+}
+
+export interface AfterActionDebrief {
+  id: string;
+  outcome: 'caught' | 'snapped';
+  speciesName: string;
+  weightLb: number;
+  headline: string;
+  tips: string[];
+  art: SkipperArt;
+  action?: SkipperAction;
 }
 
 export interface RenderDiagnostics {

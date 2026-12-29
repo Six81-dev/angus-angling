@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   ActionCallout,
+  AfterActionDebrief,
   CalloutTheme,
   CameraMode,
   CatchRecord,
@@ -186,7 +187,17 @@ export class GameEngine {
   private hookedFish: ActiveFish | null = null;
   private currentFightPhase: FishFightPhase | null = null;
   private tension = 0.3;
-  private dragSetting = 0.62;
+  private dragSetting = 0.5;
+  private lineStrain = 0;
+  private idealDragMin = 0.42;
+  private idealDragMax = 0.68;
+  private dragSlipping = false;
+  private dragPrompt: HUDState['dragPrompt'] = 'ok';
+  private afterActionDebrief: AfterActionDebrief | null = null;
+  private lastDragCalloutAt = -10;
+  private wasBreachingLastFrame = false;
+  private bowedThisBreach = false;
+  private resizeObserver: ResizeObserver | null = null;
   private lineWarning: HUDState['lineWarning'] = 'none';
   private rodAngleQuality: HUDState['rodAngleQuality'] = 'neutral';
   private counterHoldSec = 0;
@@ -527,6 +538,7 @@ export class GameEngine {
   public setSpot(spotId: SpotId): void {
     if (this.spotId === spotId) return;
     this.spotId = spotId;
+    this.afterActionDebrief = null;
     this.cancelActiveCast();
     this.env.applySpot(spotId);
     this.fishSystem.populateSpot(SPOTS[spotId]);
@@ -630,13 +642,32 @@ export class GameEngine {
     }
   }
 
-  public setRetrieveSpeedDelta(delta: number): void {
+  public setDragSetting(value: number): void {
+    const prev = this.dragSetting;
+    const next = THREE.MathUtils.clamp(value, 0.1, 0.95);
+    if (Math.abs(next - prev) < 0.002) return;
+    this.dragSetting = next;
+    this.sound.unlock();
+    this.sound.playDragDialClick(this.dragSetting);
     if (this.phase === 'fighting') {
-      this.dragSetting = THREE.MathUtils.clamp(this.dragSetting + delta, 0.25, 0.95);
-    } else {
-      this.retrieveSpeed = THREE.MathUtils.clamp(this.retrieveSpeed + delta, 0.2, 1.0);
+      this.skipper.onDragAdjusted(this.tension > 0.76 && next < prev);
     }
     this.emitHud();
+  }
+
+  public dismissDebrief(): void {
+    if (!this.afterActionDebrief) return;
+    this.afterActionDebrief = null;
+    this.emitHud();
+  }
+
+  public setRetrieveSpeedDelta(delta: number): void {
+    if (this.phase === 'fighting') {
+      this.setDragSetting(this.dragSetting + delta);
+    } else {
+      this.retrieveSpeed = THREE.MathUtils.clamp(this.retrieveSpeed + delta, 0.2, 1.0);
+      this.emitHud();
+    }
   }
 
   public resolveCatch(keep: boolean): void {
@@ -652,6 +683,7 @@ export class GameEngine {
     }
     this.currentCatch = null;
     this.newTripleCrownComplete = false;
+    this.afterActionDebrief = null;
     this.phase = 'ready';
     this.cameraMode = 'boat';
     this.manualSurfacePeek = false;
@@ -832,6 +864,7 @@ export class GameEngine {
 
   private beginCastCharge(): void {
     this.sound.unlock();
+    this.afterActionDebrief = null;
     this.phase = 'charging';
     this.castPower = 0.22;
     this.castChargeDir = 1;
@@ -889,7 +922,13 @@ export class GameEngine {
     this.fishSystem.initFishFight(this.hookedFish, this.fightMode);
     this.currentFightPhase = this.hookedFish.fightPhase;
     this.counterHoldSec = 0;
-    this.tension = 0.58;
+    this.tension = 0.42;
+    this.lineStrain = 0;
+    this.dragSetting = 0.5;
+    this.dragSlipping = false;
+    this.dragPrompt = 'ok';
+    this.afterActionDebrief = null;
+    this.wasBreachingLastFrame = false;
     this.phase = 'fighting';
     this.cameraMode = 'fight';
     this.manualSurfacePeek = false;
@@ -962,14 +1001,31 @@ export class GameEngine {
     this.env.setLineWake(0, 0, 0, -1, 0);
     this.env.spawnTrophyDrips(fish.position, 14);
 
+    this.lineStrain = 0;
+    this.dragSlipping = false;
+    this.dragPrompt = 'ok';
+    this.wasBreachingLastFrame = false;
     this.skipper.onCatch(record, this.tripleCrownCaught);
+    this.afterActionDebrief = this.skipper.buildAfterActionDebrief({
+      outcome: 'caught',
+      speciesId: fish.speciesId,
+      speciesName: spec.name,
+      weightLb: fish.weightLb,
+      record,
+      tripleCrownCaught: this.tripleCrownCaught,
+      ctx: this.buildAdvisorContext(),
+    });
     this.sound.playCatchFanfare(spec.tripleCrown || unlockedTriple);
     this.emitHud();
   }
 
-  private breakOrLoseFish(reason: string): void {
+  private breakOrLoseFish(reason: string, showToast = true): void {
     this.resetSlowMo();
     this.currentFightPhase = null;
+    this.lineStrain = 0;
+    this.dragSlipping = false;
+    this.dragPrompt = 'ok';
+    this.wasBreachingLastFrame = false;
     if (this.hookedFish) {
       this.hookedFish.state = 'spooked';
       this.hookedFish.stateTimer = 0;
@@ -983,7 +1039,9 @@ export class GameEngine {
     this.env.setLineWake(0, 0, 0, -1, 0);
     this.aimReticle.visible = true;
     this.skipper.onLineBreak();
-    this.showToast(reason, 2.8);
+    if (showToast) {
+      this.showToast(reason, 2.8);
+    }
     this.emitHud();
   }
 
@@ -1000,6 +1058,12 @@ export class GameEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
   }
 
   private handleContextLost = (e: Event): void => {
@@ -1132,7 +1196,7 @@ export class GameEngine {
       : 'direct-gl';
 
     return {
-      version: 'r7',
+      version: 'r8',
       renderer: rendererStr,
       glVersion,
       frames: this.renderFrameCount,
@@ -1253,6 +1317,10 @@ export class GameEngine {
       this.setRetrieveSpeedDelta(-0.08);
     } else if (e.code === 'KeyE') {
       this.setRetrieveSpeedDelta(0.08);
+    } else if ((e.code === 'KeyA' || e.code === 'ArrowLeft') && this.phase === 'fighting') {
+      this.setDragSetting(this.dragSetting - 0.08);
+    } else if ((e.code === 'KeyD' || e.code === 'ArrowRight') && this.phase === 'fighting') {
+      this.setDragSetting(this.dragSetting + 0.08);
     } else if (e.code === 'Digit1') {
       this.setLure('crankbait');
     } else if (e.code === 'Digit2') {
@@ -1314,8 +1382,10 @@ export class GameEngine {
   }
 
   private handleResize = (): void => {
-    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const rect = this.container.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const w = Math.max(1, Math.round(rect.width || vv?.width || window.innerWidth));
+    const h = Math.max(1, Math.round(rect.height || vv?.height || window.innerHeight));
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
     this.bloomPass?.resolution.set(w, h);
@@ -1560,8 +1630,8 @@ export class GameEngine {
       if (flatDist < 2.2 && this.phase === 'retrieving') {
         const advisorCtx = this.buildAdvisorContext();
         this.cancelActiveCast();
-        this.skipper.onCastEndedWithoutStrike(advisorCtx);
-        this.showToast('Ready for the next cast.');
+        const hint = this.skipper.onCastEndedWithoutStrike(advisorCtx);
+        this.showToast(hint ?? 'Ready for the next cast.', hint ? 4.2 : 2.8);
       }
     } else if (this.phase === 'fighting' && this.hookedFish) {
       const fish = this.hookedFish;
@@ -1574,8 +1644,22 @@ export class GameEngine {
       const isLifting = this.rodStickActive && activeRodLift > 0.35;
       const isBowingBreach = this.rodStickActive && fish.breaching && activeRodLift < -0.2;
 
+      if (fish.breaching && !this.wasBreachingLastFrame) {
+        this.wasBreachingLastFrame = true;
+        this.bowedThisBreach = isBowingBreach;
+      } else if (fish.breaching && isBowingBreach) {
+        this.bowedThisBreach = true;
+      } else if (!fish.breaching && this.wasBreachingLastFrame) {
+        this.wasBreachingLastFrame = false;
+        if (!this.bowedThisBreach) {
+          this.skipper.onBreachUnbowed();
+        }
+        this.bowedThisBreach = false;
+      }
+
       if (isBowingBreach) {
         this.rodAngleQuality = 'bow';
+        this.skipper.onBreachBowed();
         if (this.realClockSec - this.lastSkillCalloutAt >= 4.5) {
           this.lastSkillCalloutAt = this.realClockSec;
           this.pushCallout('BOWED TO JUMP!', 'skill', 'HOOK PROTECTED', undefined, 2.0);
@@ -1598,26 +1682,92 @@ export class GameEngine {
         this.counterHoldSec = 0;
       }
 
-      const breachTensionMult = fish.breaching ? (isBowingBreach ? 0.28 : 0.62) : 1.0;
-      const counterTensionMult = isCounterAngle ? 0.78 : 1.0;
-      const fishPull =
-        spec.fightPower *
-        (0.32 + staminaPct * 0.72) *
-        breachTensionMult *
-        counterTensionMult;
-      const rodCounter =
-        (isReeling ? 0.48 + this.dragSetting * 0.35 : -0.35) +
-        Math.abs(activeSidePull) * 0.08 +
-        Math.max(0, activeRodLift) * 0.1;
+      // Dynamic Star-Drag wrestling: match the drag sweet spot as fish surges ebb and flow!
+      const phaseSurge =
+        this.currentFightPhase === 'boatside-surge'
+          ? 1.34
+          : this.currentFightPhase === 'power-run'
+            ? 1.22
+            : this.currentFightPhase === 'deep-dive'
+              ? 1.12
+              : this.currentFightPhase === 'station-hold'
+                ? 1.08
+                : this.currentFightPhase === 'surface-surge'
+                  ? 1.05
+                  : fish.breaching
+                    ? isBowingBreach
+                      ? 0.42
+                      : 0.96
+                    : this.currentFightPhase === 'headshake'
+                      ? 0.8
+                      : this.currentFightPhase === 'surface-roll'
+                        ? 0.66
+                        : 0.9;
+      const wave = 0.92 + 0.14 * Math.sin(this.elapsedTime * 2.1 + fish.id.length);
+      const fishSurge =
+        spec.fightPower * (0.36 + staminaPct * 0.64) * phaseSurge * wave * (isCounterAngle ? 0.84 : 1.0);
 
+      const idealCenter = THREE.MathUtils.clamp(
+        0.88 - fishSurge * 0.38 + (isCounterAngle ? 0.06 : 0),
+        0.18,
+        0.84
+      );
+      this.idealDragMin = Math.max(0.1, idealCenter - 0.13);
+      this.idealDragMax = Math.min(0.95, idealCenter + 0.13);
+
+      let targetTension: number;
+      if (this.dragSetting <= this.idealDragMax) {
+        // Safe drag setting — clutch slips smoothly on hard surges!
+        const ratio = this.dragSetting / Math.max(0.18, this.idealDragMax);
+        targetTension = THREE.MathUtils.clamp(
+          0.24 + ratio * 0.44 + (isReeling ? 0.07 : -0.07),
+          0.14,
+          0.78
+        );
+        this.dragSlipping = fishSurge > 0.72 && this.dragSetting <= this.idealDragMax - 0.02;
+      } else {
+        // Drag too tight for current surge — overload!
+        const excess = (this.dragSetting - this.idealDragMax) / 0.28;
+        const reelLoad = isReeling ? 0.14 : -0.06;
+        targetTension = THREE.MathUtils.clamp(0.74 + excess * 0.28 + reelLoad, 0.45, 1.0);
+        this.dragSlipping = false;
+      }
+
+      // Drop tension nearly twice as fast when loosening drag for crisp, gratifying relief
+      const tensionRate = targetTension < this.tension ? 4.5 : 2.4;
       this.tension = THREE.MathUtils.clamp(
-        this.tension + (fishPull * 0.46 + rodCounter * 0.54 - 0.52) * dt * 1.45,
+        THREE.MathUtils.lerp(this.tension, targetTension, 1 - Math.exp(-rawDt * tensionRate)),
         0.04,
         1.0
       );
 
-      // Drain stamina when holding sweet-spot tension (30%–84%), faster with counter-angle/pump!
-      // In Realistic mode, pickerel & perch tire faster while sturgeon & striped bass endure longer.
+      // Line strain accumulates in the red zone (>84%) over ~2.4s before snapping
+      if (this.tension > 0.84) {
+        const overload = (this.tension - 0.84) / 0.16;
+        this.lineStrain = Math.min(1, this.lineStrain + overload * 0.42 * rawDt);
+      } else {
+        this.lineStrain = Math.max(0, this.lineStrain - 0.4 * rawDt);
+      }
+
+      if (this.tension > 0.78 || this.dragSetting > this.idealDragMax + 0.03) {
+        this.dragPrompt = 'loosen';
+      } else if (this.dragSetting < this.idealDragMin - 0.04) {
+        this.dragPrompt = 'tighten';
+      } else {
+        this.dragPrompt = 'ok';
+      }
+
+      if (this.dragSlipping || this.tension >= 0.82) {
+        this.sound.playDragScream(
+          this.dragSlipping ? 0.62 + Math.min(0.35, fishSurge * 0.22) : this.tension
+        );
+      }
+      if (this.lineStrain > 0.35 && this.realClockSec - this.lastDragCalloutAt >= 4.0) {
+        this.lastDragCalloutAt = this.realClockSec;
+        this.pushCallout('LOOSEN DRAG!', 'strike', 'SLIDE DRAG LEFT TO SLIP!', undefined, 1.7);
+      }
+
+      // Drain stamina fastest in the Star-Drag sweet spot!
       const realisticStaminaMult =
         this.fightMode === 'realistic'
           ? fish.speciesId === 'pickerel'
@@ -1632,13 +1782,21 @@ export class GameEngine {
                     ? 1.15
                     : 1.0
           : 1.0;
+      const dragStaminaMult =
+        this.dragPrompt === 'ok'
+          ? 1.25
+          : this.dragSetting < this.idealDragMin - 0.05
+            ? 0.45
+            : 0.9;
       const staminaBonus =
-        (isCounterAngle ? 1.6 : 1.0) * (isLifting ? 1.25 : 1.0) * realisticStaminaMult;
+        (isCounterAngle ? 1.6 : 1.0) *
+        (isLifting ? 1.25 : 1.0) *
+        realisticStaminaMult *
+        dragStaminaMult;
       if (this.tension > 0.28 && this.tension < 0.88) {
         fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * staminaBonus * dt);
       } else if (this.tension >= 0.88) {
         fish.stamina = Math.max(0, fish.stamina - 18 * staminaBonus * dt);
-        this.sound.playDragScream(this.tension);
       }
 
       if (isReeling) {
@@ -1646,9 +1804,9 @@ export class GameEngine {
       }
 
       // Update warning indicator
-      if (this.tension > 0.9) this.lineWarning = 'critical';
-      else if (this.tension > 0.76) this.lineWarning = 'high';
-      else if (this.tension < 0.14) this.lineWarning = 'slack';
+      if (this.lineStrain > 0.45 || this.tension > 0.9) this.lineWarning = 'critical';
+      else if (this.tension > 0.78) this.lineWarning = 'high';
+      else if (this.tension < 0.16) this.lineWarning = 'slack';
       else this.lineWarning = 'none';
 
       // Attach lure cleanly at hooked fish's mouth/snout tip (avoid center-body clipping)
@@ -1660,8 +1818,18 @@ export class GameEngine {
       );
 
       const distToBow = Math.hypot(fish.position.x, fish.position.z - 2.5);
-      if (this.tension >= 0.995) {
-        this.breakOrLoseFish('Line snapped! Ease off reel or bow the rod.');
+      if (this.lineStrain >= 1.0) {
+        this.sound.playLineSnap();
+        this.afterActionDebrief = this.skipper.buildAfterActionDebrief({
+          outcome: 'snapped',
+          speciesId: fish.speciesId,
+          speciesName: spec.name,
+          weightLb: fish.weightLb,
+          tripleCrownCaught: this.tripleCrownCaught,
+          ctx: this.buildAdvisorContext(),
+          reason: 'Line snapped under overload',
+        });
+        this.breakOrLoseFish('Line snapped!', false);
       } else if (distToBow < 3.6 && fish.stamina <= fish.maxStamina * 0.36) {
         this.finishCatch(fish);
       } else if (distToBow < 3.1) {
@@ -1671,6 +1839,9 @@ export class GameEngine {
       this.rodAngleQuality = 'neutral';
       this.lureFrameVel.set(0, 0, 0);
       this.counterHoldSec = 0;
+      this.dragSlipping = false;
+      this.dragPrompt = 'ok';
+      this.lineStrain = Math.max(0, this.lineStrain - rawDt * 0.8);
     }
 
     // Update all 3D fish AI & animations with live time-of-day/weather ecology
@@ -1691,6 +1862,8 @@ export class GameEngine {
       rodSidePull: activeSidePull,
       rodLift: activeRodLift,
       isReeling,
+      dragSetting: this.dragSetting,
+      dragSlipping: this.dragSlipping,
       callbacks: {
         onStrike: (fish) => {
           this.strikeFish = fish;
@@ -2090,6 +2263,12 @@ export class GameEngine {
       actionCallout: this.actionCallout,
       weatherBiteNote: WEATHER_ECOLOGY[this.weather].biteNote,
       renderDiagTag: this.renderDiagTag,
+      lineStrain: this.lineStrain,
+      idealDragMin: this.idealDragMin,
+      idealDragMax: this.idealDragMax,
+      dragSlipping: this.dragSlipping,
+      dragPrompt: this.dragPrompt,
+      afterActionDebrief: this.afterActionDebrief,
     });
   }
 
@@ -2106,6 +2285,10 @@ export class GameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.sound.dispose();
     this.env.dispose();
     this.composer.dispose();

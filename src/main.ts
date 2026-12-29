@@ -31,6 +31,8 @@ const hud = new HUD(hudRoot, {
   onSkipperAction: (action) => engine.executeSkipperAction(action),
   onGetRenderDiag: () => engine.getRenderDiagnostics(),
   onToggleDirectGl: () => engine.toggleDirectGlMode(),
+  onSetDrag: (val) => engine.setDragSetting(val),
+  onDismissDebrief: () => engine.dismissDebrief(),
 });
 
 try {

@@ -1,8 +1,10 @@
 import {
+  AfterActionDebrief,
   CatchRecord,
   FishFightPhase,
   GamePhase,
   LureId,
+  SkipperArt,
   SkipperTip,
   SpeciesId,
   SpotId,
@@ -14,7 +16,6 @@ import { SPECIES, TRIPLE_CROWN_SPECIES } from './data/species';
 import {
   WEATHER_ECOLOGY,
   getBestLureForContext,
-  getBestSpotForWeather,
   getBestWeatherForSpecies,
   getSynergyScore,
 } from './data/weather';
@@ -93,14 +94,24 @@ export class SkipperAdvisor {
   private hasFreshTip = false;
   private lastShownAt = new Map<string, number>();
 
-  // Gameplay telemetry counters
+  // Gameplay telemetry counters (consolidated into after-action debriefs instead of mid-play popups)
   private totalCasts = 0;
   private castsWithoutStrike = 0;
   private wrongCadenceSec = 0;
   private highTensionSec = 0;
   private slackSec = 0;
   private noCounterSec = 0;
+  private goodCounterSec = 0;
   private deepDiveSec = 0;
+  private dragAdjustCount = 0;
+  private dragSlipSaves = 0;
+  private bowedBreachCount = 0;
+  private missedBowCount = 0;
+  private missedStrikes = 0;
+  private peakTension = 0;
+  private dragTightOvershootSec = 0;
+  private lastTurnAwaySpecies: SpeciesId | null = null;
+  private debriefSeq = 0;
   private clockSec = 0;
 
   public getTip(): SkipperTip | null {
@@ -124,6 +135,8 @@ export class SkipperAdvisor {
     this.hasFreshTip = false;
     this.totalCasts = 0;
     this.castsWithoutStrike = 0;
+    this.missedStrikes = 0;
+    this.lastTurnAwaySpecies = null;
     this.resetFightCounters();
     this.wrongCadenceSec = 0;
   }
@@ -132,14 +145,27 @@ export class SkipperAdvisor {
     this.highTensionSec = 0;
     this.slackSec = 0;
     this.noCounterSec = 0;
+    this.goodCounterSec = 0;
     this.deepDiveSec = 0;
+    this.dragAdjustCount = 0;
+    this.dragSlipSaves = 0;
+    this.bowedBreachCount = 0;
+    this.missedBowCount = 0;
+    this.peakTension = 0;
+    this.dragTightOvershootSec = 0;
   }
 
-  private canShow(key: string, minIntervalSec: number, urgent = false): boolean {
-    if (!urgent && this.cooldownTimer > 0) return false;
-    const prev = this.lastShownAt.get(key);
-    if (prev !== undefined && this.clockSec - prev < minIntervalSec) return false;
-    return true;
+  public onDragAdjusted(isSaving: boolean): void {
+    this.dragAdjustCount++;
+    if (isSaving) this.dragSlipSaves++;
+  }
+
+  public onBreachBowed(): void {
+    this.bowedBreachCount++;
+  }
+
+  public onBreachUnbowed(): void {
+    this.missedBowCount++;
   }
 
   private show(
@@ -156,20 +182,9 @@ export class SkipperAdvisor {
     this.lastShownAt.set(key, this.clockSec);
   }
 
-  public onBoatLaunched(ctx: AdvisorContext): void {
+  public onBoatLaunched(_ctx: AdvisorContext): void {
     this.resetSession();
-    const eco = WEATHER_ECOLOGY[ctx.weather];
-    this.show(
-      'welcome',
-      {
-        category: 'cast',
-        title: `Welcome Aboard, Angus!`,
-        body: `${eco.biteNote} Aim with the right stick, then hold REEL to launch a cast toward the piers.`,
-        art: 'portrait',
-      },
-      15.0,
-      4.0
-    );
+    this.hasFreshTip = false;
   }
 
   public onCastStarted(): void {
@@ -180,257 +195,209 @@ export class SkipperAdvisor {
   public onLureHandoffAccepted(lureId: LureId): void {
     this.castsWithoutStrike = 0;
     this.wrongCadenceSec = 0;
+    this.lastTurnAwaySpecies = null;
     this.activeTip = null;
     this.hasFreshTip = false;
     this.lastShownAt.set(`handoff-${lureId}`, this.clockSec);
   }
 
-  public onWeatherChanged(weather: WeatherPreset): void {
-    const eco = WEATHER_ECOLOGY[weather];
+  public onWeatherChanged(_weather: WeatherPreset): void {
     this.castsWithoutStrike = 0;
-    this.show(
-      `weather-${weather}`,
-      {
-        category: 'weather',
-        title: `${eco.label} Bite Window`,
-        body: `${eco.biteNote} ${eco.shortTip}`,
-        art: 'helm',
-      },
-      14.0,
-      2.5
-    );
   }
 
-  public onSpotChanged(spotId: SpotId, weather: WeatherPreset): void {
-    const spot = SPOTS[spotId];
-    const bestLure = getBestLureForContext(spotId, weather);
+  public onSpotChanged(_spotId: SpotId, _weather: WeatherPreset): void {
     this.castsWithoutStrike = 0;
-    this.show(
-      `spot-${spotId}`,
-      {
-        category: 'spot',
-        title: `${SPOT_SHORT_NAME[spotId]} Briefing`,
-        body: `${spot.structureNote}. Try rigging the ${LURES[bestLure].name} here right now.`,
-        art: 'handoff',
-        action: {
-          label: `Take ${LURE_SHORT_NAME[bestLure]}`,
-          kind: 'lure',
-          value: bestLure,
-        },
-      },
-      14.0,
-      2.5
-    );
+    this.hasFreshTip = true;
   }
 
-  public onCastEndedWithoutStrike(ctx: AdvisorContext): void {
+  public onCastEndedWithoutStrike(ctx: AdvisorContext): string | null {
     this.castsWithoutStrike++;
-    if (this.castsWithoutStrike < 2) return;
+    if (this.castsWithoutStrike < 2) return null;
 
     const bestLure = getBestLureForContext(ctx.spotId, ctx.weather);
     const curScore = getSynergyScore(ctx.spotId, ctx.weather, ctx.lureId);
     const bestScore = getSynergyScore(ctx.spotId, ctx.weather, bestLure);
-
-    if (bestLure !== ctx.lureId && bestScore > curScore * 1.1 && this.canShow('dry-lure', 32)) {
-      this.show(
-        'dry-lure',
-        {
-          category: 'lure',
-          title: 'Here — Try This One!',
-          body: `Slow bite on the ${LURE_SHORT_NAME[ctx.lureId]}. In ${WEATHER_ECOLOGY[ctx.weather].label} water, toss my ${LURES[bestLure].name}!`,
-          art: 'handoff',
-          action: {
-            label: `Take ${LURE_SHORT_NAME[bestLure]}`,
-            kind: 'lure',
-            value: bestLure,
-          },
-        },
-        14.0
-      );
-      return;
+    if ((bestLure !== ctx.lureId && bestScore > curScore * 1.1) || this.castsWithoutStrike >= 3 || ctx.weather === 'noon') {
+      this.hasFreshTip = true;
+      return 'Skipper Josh has a tip — tap Skipper';
     }
-
-    if (ctx.weather === 'noon' && this.canShow('dry-weather', 36)) {
-      this.show(
-        'dry-weather',
-        {
-          category: 'weather',
-          title: 'Wait Out the High Sun',
-          body: 'Midday glare slows predator strikes. Push into Amber Dusk for an explosive shallow feeding window!',
-          art: 'helm',
-          action: {
-            label: 'Switch to Sunset',
-            kind: 'weather',
-            value: 'sunset',
-          },
-        },
-        14.0
-      );
-      return;
-    }
-
-    if (this.castsWithoutStrike >= 3 && this.canShow('dry-spot', 40)) {
-      const bestSpot = getBestSpotForWeather(ctx.weather, ctx.lureId);
-      const targetSpot = bestSpot === ctx.spotId ? 'mactaquac-tailrace' : bestSpot;
-      this.show(
-        'dry-spot',
-        {
-          category: 'spot',
-          title: 'Time to Burn Gas?',
-          body: `${SPOTS[targetSpot].name} fits this light and lure even better. ${SPOTS[targetSpot].structureNote}.`,
-          art: 'helm',
-          action: {
-            label: `Move to ${SPOT_SHORT_NAME[targetSpot]}`,
-            kind: 'spot',
-            value: targetSpot,
-          },
-        },
-        14.0
-      );
-    }
+    return null;
   }
 
-  public onFollowTurnAway(speciesId: SpeciesId, ctx: AdvisorContext): void {
-    const spec = SPECIES[speciesId];
-    let bestLure: LureId = ctx.lureId;
-    let bestAff = spec.preferredLures[ctx.lureId];
-    for (const id of Object.keys(spec.preferredLures) as LureId[]) {
-      if (spec.preferredLures[id] > bestAff) {
-        bestAff = spec.preferredLures[id];
-        bestLure = id;
-      }
-    }
-
-    if (bestLure !== ctx.lureId && bestAff > spec.preferredLures[ctx.lureId] + 0.12) {
-      if (!this.canShow(`turnaway-${speciesId}`, 24)) return;
-      this.show(
-        `turnaway-${speciesId}`,
-        {
-          category: 'lure',
-          title: `${spec.name} Rejected It!`,
-          body: `It trailed close and peeled off. Swap to the ${LURES[bestLure].name} to close the deal on ${spec.name}!`,
-          art: 'handoff',
-          action: {
-            label: `Take ${LURE_SHORT_NAME[bestLure]}`,
-            kind: 'lure',
-            value: bestLure,
-          },
-        },
-        14.0
-      );
-    } else if (this.canShow('turnaway-cadence', 22)) {
-      const cadence = LURE_CADENCE_TIPS[ctx.lureId];
-      this.show(
-        'turnaway-cadence',
-        {
-          category: 'reel',
-          title: `Give That ${spec.name} a Trigger!`,
-          body: `It followed your bait! ${cadence.body}`,
-          art: 'portrait',
-        },
-        14.0
-      );
-    }
+  public onFollowTurnAway(speciesId: SpeciesId, _ctx: AdvisorContext): void {
+    this.lastTurnAwaySpecies = speciesId;
+    this.hasFreshTip = true;
   }
 
-  public onMissedStrike(speciesId: SpeciesId): void {
-    if (!this.canShow('missed-strike', 20)) return;
-    this.show(
-      'missed-strike',
-      {
-        category: 'fight',
-        title: `Quick Hands on the Hookset!`,
-        body: `${SPECIES[speciesId].name} spit the hook! Snap the Rod Stick UP or tap JIG the instant slow-mo hits.`,
-        art: 'fight',
-        urgent: true,
-      },
-      8.0
-    );
+  public onMissedStrike(_speciesId: SpeciesId): void {
+    this.missedStrikes++;
+    this.hasFreshTip = true;
   }
 
   public onLineBreak(): void {
-    this.resetFightCounters();
-    this.show(
-      'line-break',
-      {
-        category: 'fight',
-        title: 'Heartbreaker — Snapped Off!',
-        body: 'Ease off REEL when the ring glows red, or lower drag with (−). Let big river fish tire out on the runs!',
-        art: 'fight',
-        urgent: true,
-      },
-      8.0
-    );
+    // Handled cleanly via buildAfterActionDebrief('snapped', ...)
+    this.hasFreshTip = false;
   }
 
   public onFishHooked(): void {
     this.castsWithoutStrike = 0;
     this.wrongCadenceSec = 0;
+    this.lastTurnAwaySpecies = null;
     this.resetFightCounters();
-    // Clear casual chatter so the fight screen stays crisp & readable
-    if (this.activeTip && !this.activeTip.urgent) {
-      this.activeTip = null;
-      this.hasFreshTip = false;
-    }
+    // Clear any manual card so the fight stays 100% unobstructed
+    this.activeTip = null;
+    this.hasFreshTip = false;
   }
 
-  public onCatch(record: CatchRecord, tripleCrownCaught: SpeciesId[]): void {
+  public onCatch(_record: CatchRecord, _tripleCrownCaught: SpeciesId[]): void {
     this.castsWithoutStrike = 0;
-    this.resetFightCounters();
+    this.lastTurnAwaySpecies = null;
+    this.activeTip = null;
+    this.hasFreshTip = false;
+  }
 
-    const remaining = TRIPLE_CROWN_SPECIES.filter((id) => !tripleCrownCaught.includes(id));
-    if (remaining.length === 0) {
-      this.show(
-        'catch-crown',
-        {
-          category: 'catch',
-          title: 'Triple Crown Legend!',
-          body: `Unbelievable work, Angus! You swept the Wolastoq Triple Crown — Muskie, Striper & Shortnose Sturgeon!`,
-          art: 'fight',
-        },
-        16.0,
-        2.0
-      );
-      return;
+  public buildAfterActionDebrief(params: {
+    outcome: 'caught' | 'snapped';
+    speciesId: SpeciesId;
+    speciesName: string;
+    weightLb: number;
+    record?: CatchRecord;
+    tripleCrownCaught: SpeciesId[];
+    ctx: AdvisorContext;
+    reason?: string;
+  }): AfterActionDebrief {
+    const { outcome, speciesId, speciesName, weightLb, tripleCrownCaught, ctx } = params;
+    const tips: string[] = [];
+    let headline = '';
+    let art: SkipperArt = outcome === 'caught' ? 'portrait' : 'fight';
+    let action: SkipperTip['action'] | undefined;
+
+    if (outcome === 'snapped') {
+      headline = `Snapped off a ${weightLb.toFixed(1)} lb ${speciesName}!`;
+      if (this.dragTightOvershootSec > 0.6 || this.peakTension > 0.88) {
+        tips.push('Dial the Star Drag LEFT (loosen) as soon as a big fish surges so the spool slips instead of snapping.');
+      }
+      if (this.missedBowCount > 0) {
+        tips.push('Bow the Rod Stick DOWN when it leaps to absorb headshakes.');
+      } else if (this.noCounterSec > 1.8) {
+        tips.push('Pull the Rod Stick OPPOSITE the fish’s run to turn it and ease line tension.');
+      } else if (this.dragSlipSaves === 0) {
+        tips.push('Watch the strain bar: scrub Drag down during runs, then tighten back up to winch it in.');
+      }
+
+      const bestLure = getBestLureForContext(ctx.spotId, ctx.weather);
+      if (bestLure !== ctx.lureId && getSynergyScore(ctx.spotId, ctx.weather, bestLure) > getSynergyScore(ctx.spotId, ctx.weather, ctx.lureId) * 1.12) {
+        action = {
+          label: `Try ${LURE_SHORT_NAME[bestLure]}`,
+          kind: 'lure',
+          value: bestLure,
+        };
+      }
+    } else {
+      const remaining = TRIPLE_CROWN_SPECIES.filter((id) => !tripleCrownCaught.includes(id));
+      if (remaining.length === 0) {
+        headline = 'Wolastoq Triple Crown Complete!';
+        tips.push('You swept Muskie, Striped Bass & Shortnose Sturgeon — legend of the Saint John River!');
+        art = 'fight';
+      } else {
+        headline = `Clean fight on that ${weightLb.toFixed(1)} lb ${speciesName}!`;
+        if (this.dragSlipSaves > 0) {
+          tips.push(`Nice clutch work — you saved the line ${this.dragSlipSaves}× by loosening drag during surges.`);
+        } else if (this.goodCounterSec > 1.8) {
+          tips.push('Solid rod control countering those runs to drain stamina faster.');
+        } else if (this.missedBowCount > 0) {
+          tips.push('Next leap, push the Rod Stick DOWN to bow and protect the hook.');
+        } else if (this.peakTension > 0.88) {
+          tips.push('You nearly redlined! Slide Star Drag left on heavy surges to let the spool sing.');
+        } else if (this.deepDiveSec > 2.2) {
+          tips.push('Push the Rod Stick UP on deep dives to pump heavy fish off the cobble.');
+        } else if (this.missedStrikes > 0) {
+          tips.push('Snap the Rod Stick UP or tap JIG the instant slow-mo hits for crisp hooksets.');
+        }
+
+        const nextTarget = remaining[0];
+        const targetBestWeather = getBestWeatherForSpecies(nextTarget);
+        const targetSpot: SpotId = nextTarget === 'muskie' ? 'walking-bridge' : 'mactaquac-tailrace';
+        const targetLure: LureId =
+          nextTarget === 'sturgeon'
+            ? 'bottom-rig'
+            : nextTarget === 'striped-bass'
+              ? 'swimbait'
+              : 'bucktail';
+        tips.push(`Next Triple Crown: ${SPECIES[nextTarget].name} at ${SPOT_SHORT_NAME[targetSpot]} (${WEATHER_ECOLOGY[targetBestWeather].label}).`);
+        if (ctx.lureId !== targetLure) {
+          art = 'handoff';
+          action = {
+            label: `Rig ${LURE_SHORT_NAME[targetLure]}`,
+            kind: 'lure',
+            value: targetLure,
+          };
+        }
+      }
     }
 
-    const nextTarget = remaining[0];
-    const targetBestWeather = getBestWeatherForSpecies(nextTarget);
-    const targetSpot: SpotId =
-      nextTarget === 'striped-bass'
-        ? 'mactaquac-tailrace'
-        : nextTarget === 'sturgeon'
-          ? 'mactaquac-tailrace'
-          : 'walking-bridge';
-    const targetLure: LureId =
-      nextTarget === 'sturgeon'
-        ? 'bottom-rig'
-        : nextTarget === 'striped-bass'
-          ? 'swimbait'
-          : 'bucktail';
+    // Keep debrief ultra-scannable (max 2 bullets)
+    if (tips.length === 0) {
+      tips.push('Adjust Star Drag left on heavy runs, then tighten back up when the fish tires.');
+    }
+    const finalTips = tips.slice(0, 2);
 
-    this.show(
-      `catch-${record.id}`,
-      {
-        category: 'catch',
-        title: `Beauty ${record.speciesName}!`,
-        body: `${record.weightLb.toFixed(1)} lb in the net! Next Triple Crown target: ${SPECIES[nextTarget].name} at ${SPOT_SHORT_NAME[targetSpot]} (${WEATHER_ECOLOGY[targetBestWeather].label}).`,
-        art: 'handoff',
-        action: {
-          label: `Rig ${LURE_SHORT_NAME[targetLure]}`,
-          kind: 'lure',
-          value: targetLure,
-        },
-      },
-      14.0,
-      2.0
-    );
+    this.resetFightCounters();
+    this.missedStrikes = 0;
+    this.activeTip = null;
+    this.hasFreshTip = false;
+
+    return {
+      id: `debrief-${++this.debriefSeq}-${speciesId}`,
+      outcome,
+      speciesName,
+      weightLb,
+      headline,
+      tips: finalTips,
+      art,
+      action,
+    };
   }
 
   public requestManualTip(ctx: AdvisorContext): void {
-    const slot = this.manualCycle++ % 4;
     const bestLure = getBestLureForContext(ctx.spotId, ctx.weather);
     const eco = WEATHER_ECOLOGY[ctx.weather];
+
+    // Prioritize contextual lure handoff when a fish recently turned away
+    if (this.lastTurnAwaySpecies) {
+      const spId = this.lastTurnAwaySpecies;
+      const spec = SPECIES[spId];
+      let prefLure: LureId = ctx.lureId;
+      let prefAff = spec.preferredLures[ctx.lureId];
+      for (const id of Object.keys(spec.preferredLures) as LureId[]) {
+        if (spec.preferredLures[id] > prefAff) {
+          prefAff = spec.preferredLures[id];
+          prefLure = id;
+        }
+      }
+      this.lastTurnAwaySpecies = null;
+      if (prefLure !== ctx.lureId && prefAff > spec.preferredLures[ctx.lureId] + 0.1) {
+        this.show(
+          `manual-turnaway-${spId}`,
+          {
+            category: 'lure',
+            title: `${spec.name} Rejected It!`,
+            body: `Swap to the ${LURES[prefLure].name} to seal the deal on ${spec.name}.`,
+            art: 'handoff',
+            action: {
+              label: `Take ${LURE_SHORT_NAME[prefLure]}`,
+              kind: 'lure',
+              value: prefLure,
+            },
+          },
+          16.0,
+          1.2
+        );
+        return;
+      }
+    }
+
+    const slot = this.manualCycle++ % 4;
 
     if (slot === 0) {
       if (bestLure !== ctx.lureId) {
@@ -508,8 +475,7 @@ export class SkipperAdvisor {
     const remaining = TRIPLE_CROWN_SPECIES.filter((id) => !ctx.tripleCrownCaught.includes(id));
     if (remaining.length > 0) {
       const target = remaining[0];
-      const spotId: SpotId =
-        target === 'muskie' ? 'walking-bridge' : 'mactaquac-tailrace';
+      const spotId: SpotId = target === 'muskie' ? 'walking-bridge' : 'mactaquac-tailrace';
       this.show(
         'manual-crown',
         {
@@ -535,7 +501,7 @@ export class SkipperAdvisor {
         {
           category: 'fight',
           title: 'Pro Fighting Checklist',
-          body: 'Pull stick OPPOSITE the fish’s run, pump UP on deep dives, and BOW DOWN when it explodes into the air!',
+          body: 'Slide Star Drag LEFT when fish surge so the spool slips, tighten back up to reel in, and bow DOWN on leaps!',
           art: 'fight',
         },
         14.0,
@@ -557,131 +523,29 @@ export class SkipperAdvisor {
       }
     }
 
+    // Silently gather telemetry — NEVER auto-popup blocking cards during active play
     if (ctx.phase === 'retrieving') {
       if (ctx.presentationScore < 0.34) {
         this.wrongCadenceSec += rawDt;
-        if (this.wrongCadenceSec >= 3.2 && this.canShow(`cadence-${ctx.lureId}`, 38)) {
-          this.wrongCadenceSec = 0;
-          const cad = LURE_CADENCE_TIPS[ctx.lureId];
-          this.show(
-            `cadence-${ctx.lureId}`,
-            {
-              category: 'reel',
-              title: cad.title,
-              body: cad.body,
-              art: 'portrait',
-            },
-            14.0
-          );
-        }
       } else {
         this.wrongCadenceSec = Math.max(0, this.wrongCadenceSec - rawDt * 1.4);
       }
     } else if (ctx.phase === 'fighting') {
-      if (ctx.fishBreaching && this.canShow('fight-breach', 11, true)) {
-        this.show(
-          'fight-breach',
-          {
-            category: 'fight',
-            title: 'AIRBORNE! Bow the Rod!',
-            body: 'Push the Rod Stick DOWN while it jumps so it can’t throw the hooks!',
-            art: 'fight',
-            urgent: true,
-          },
-          6.2,
-          2.6
-        );
-        return;
-      }
-
-      if (ctx.tension > 0.8) {
+      if (ctx.tension > this.peakTension) this.peakTension = ctx.tension;
+      if (ctx.tension > 0.82) {
         this.highTensionSec += rawDt;
-        if (this.highTensionSec > 0.7 && this.canShow('fight-tension', 10, true)) {
-          this.highTensionSec = 0;
-          this.show(
-            'fight-tension',
-            {
-              category: 'fight',
-              title: 'Drag Screaming!',
-              body: 'Ease off REEL or tap (−) to drop drag before the braid snaps!',
-              art: 'fight',
-              urgent: true,
-            },
-            6.2,
-            2.6
-          );
-          return;
-        }
-      } else {
-        this.highTensionSec = 0;
+        this.dragTightOvershootSec += rawDt;
       }
-
       if (ctx.tension < 0.16) {
         this.slackSec += rawDt;
-        if (this.slackSec > 0.85 && this.canShow('fight-slack', 10, true)) {
-          this.slackSec = 0;
-          this.show(
-            'fight-slack',
-            {
-              category: 'fight',
-              title: 'Line Going Slack!',
-              body: 'Hold REEL and LIFT the Rod Stick so the hook stays pinned!',
-              art: 'fight',
-              urgent: true,
-            },
-            6.2,
-            2.6
-          );
-          return;
-        }
-      } else {
-        this.slackSec = 0;
       }
-
       if (ctx.fishFightPhase === 'deep-dive' && ctx.rodLift < 0.25) {
         this.deepDiveSec += rawDt;
-        if (this.deepDiveSec > 1.1 && this.canShow('fight-dive', 12, true)) {
-          this.deepDiveSec = 0;
-          this.show(
-            'fight-dive',
-            {
-              category: 'fight',
-              title: 'Sounding for the Rocks!',
-              body: 'Push the Rod Stick UP to pump it off the riverbed cobble!',
-              art: 'fight',
-              urgent: true,
-            },
-            6.2,
-            2.6
-          );
-          return;
-        }
-      } else {
-        this.deepDiveSec = 0;
       }
-
-      if (!ctx.isCounterAngle && ctx.fishRunDir !== 0 && !ctx.fishBreaching) {
+      if (ctx.isCounterAngle) {
+        this.goodCounterSec += rawDt;
+      } else if (ctx.fishRunDir !== 0 && !ctx.fishBreaching) {
         this.noCounterSec += rawDt;
-        if (this.noCounterSec > 2.2 && this.canShow('fight-counter', 15, true)) {
-          this.noCounterSec = 0;
-          // fishRunDir > 0 swims toward +X (screen LEFT), so counter pull is RIGHT
-          const runSide = ctx.fishRunDir > 0 ? 'LEFT' : 'RIGHT';
-          const counterSide = ctx.fishRunDir > 0 ? 'RIGHT' : 'LEFT';
-          this.show(
-            'fight-counter',
-            {
-              category: 'fight',
-              title: `Pull ${counterSide} to Turn It!`,
-              body: `Fish is ripping ${runSide} — drag the Rod Stick ${counterSide} to drain stamina fast!`,
-              art: 'fight',
-              urgent: true,
-            },
-            6.2,
-            2.6
-          );
-        }
-      } else {
-        this.noCounterSec = 0;
       }
     }
   }

@@ -919,6 +919,8 @@ export class FishSystem {
     rodSidePull: number;
     rodLift?: number;
     isReeling: boolean;
+    dragSetting?: number;
+    dragSlipping?: boolean;
     callbacks: FishUpdateCallbacks;
   }): {
     followingCount: number;
@@ -977,6 +979,8 @@ export class FishSystem {
           params.rodSidePull,
           params.rodLift ?? 0,
           params.isReeling,
+          params.dragSetting ?? 0.55,
+          params.dragSlipping ?? false,
           fightMode,
           callbacks
         );
@@ -1414,6 +1418,8 @@ export class FishSystem {
     rodSidePull: number,
     rodLift: number,
     isReeling: boolean,
+    dragSetting: number,
+    dragSlipping: boolean,
     fightMode: FightMode,
     callbacks: FishUpdateCallbacks
   ): void {
@@ -1437,9 +1443,12 @@ export class FishSystem {
     let lateralYaw = awayYaw + fish.runDir * (0.85 + Math.sin(fish.stateTimer * 1.7) * 0.25);
 
     const liftPump = rodLift > 0.2 ? rodLift * 0.85 : 0;
-    let pullTowardBoat = isReeling
-      ? 1.85 + tension * 1.45 + liftPump - runStrength * 0.55
-      : liftPump * 0.6 - runStrength * 0.85;
+    const dragFactor = THREE.MathUtils.clamp((dragSetting - 0.12) / 0.55, 0.25, 1.35);
+    let pullTowardBoat = dragSlipping
+      ? -Math.max(0.8, runStrength * 1.15)
+      : isReeling
+        ? (1.1 + tension * 1.35) * dragFactor + liftPump - runStrength * 0.55
+        : liftPump * 0.55 - runStrength * 0.72;
 
     if (!fish.breaching && fish.position.y > -1.35) {
       const churnIntensity = THREE.MathUtils.clamp((1.35 + fish.position.y) / 1.15, 0.25, 1.0);

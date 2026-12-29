@@ -1,5 +1,6 @@
 import {
   ActionCallout,
+  AfterActionDebrief,
   FightMode,
   HUDState,
   LureId,
@@ -36,6 +37,8 @@ export interface HUDCallbacks {
   onSkipperAction: (action: SkipperAction) => void;
   onGetRenderDiag: () => RenderDiagnostics;
   onToggleDirectGl: () => boolean;
+  onSetDrag: (val: number) => void;
+  onDismissDebrief: () => void;
 }
 
 const SKIPPER_ART_SRC: Record<SkipperArt, string> = {
@@ -79,6 +82,8 @@ export class HUD {
   private lastKeySig = '';
   private lastSkipperTipId = '';
   private lastCalloutId = 0;
+  private lastCenterMode = '';
+  private lastDebriefId = '';
   private tacklePreview: TackleBoxPreview | null = null;
 
   // Persistent control interaction state (never disrupted by 20Hz ticks)
@@ -90,6 +95,8 @@ export class HUD {
   private stickPointerId: number | null = null;
   private stickX = 0;
   private stickY = 0;
+
+  private dragPointerId: number | null = null;
 
   // One-shot AAA splash screen intro state
   private hasPlayedTitleIntro = false;
@@ -231,6 +238,34 @@ export class HUD {
       this.callbacks.onSpeedDelta(0.1);
       return;
     }
+    if (target.closest('#btn-drag-loosen')) {
+      this.callbacks.onSpeedDelta(-0.1);
+      return;
+    }
+    if (target.closest('#btn-drag-tighten')) {
+      this.callbacks.onSpeedDelta(0.1);
+      return;
+    }
+    if (target.closest('#btn-debrief-dismiss')) {
+      this.callbacks.onDismissDebrief();
+      return;
+    }
+    const debriefActionBtn = target.closest('[data-debrief-action]') as HTMLElement | null;
+    if (debriefActionBtn) {
+      const kind = debriefActionBtn.dataset.debriefAction as SkipperAction['kind'];
+      const value = debriefActionBtn.dataset.debriefValue || undefined;
+      this.callbacks.onDismissDebrief();
+      if (kind === 'open-tackle') {
+        this.drawer = 'tackle';
+        if (this.lastState) this.render(this.lastState, true);
+      } else if (kind === 'open-spots') {
+        this.drawer = 'spots';
+        if (this.lastState) this.render(this.lastState, true);
+      } else {
+        this.callbacks.onSkipperAction({ label: debriefActionBtn.textContent || '', kind, value });
+      }
+      return;
+    }
     if (target.closest('#btn-close-drawer') || target.closest('#btn-equip-lure') || target.id === 'drawer-backdrop') {
       this.drawer = 'none';
       if (this.lastState) this.render(this.lastState, true);
@@ -284,6 +319,20 @@ export class HUD {
       return;
     }
 
+    const dragTrack = target.closest('#drag-slider-track') as HTMLElement | null;
+    if (dragTrack) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dragPointerId = e.pointerId;
+      try {
+        dragTrack.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if unsupported
+      }
+      this.updateDragFromPointer(dragTrack, e.clientX);
+      return;
+    }
+
     const stickEl = target.closest('#rod-thumbstick') as HTMLElement | null;
     if (stickEl) {
       e.preventDefault();
@@ -300,6 +349,14 @@ export class HUD {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.dragPointerId !== null && e.pointerId === this.dragPointerId) {
+      const dragTrack = this.root.querySelector('#drag-slider-track') as HTMLElement | null;
+      if (dragTrack) {
+        e.preventDefault();
+        this.updateDragFromPointer(dragTrack, e.clientX);
+      }
+      return;
+    }
     if (this.stickPointerId === null || e.pointerId !== this.stickPointerId) return;
     const stickEl = this.root.querySelector('#rod-thumbstick') as HTMLElement | null;
     if (!stickEl) return;
@@ -308,6 +365,9 @@ export class HUD {
   };
 
   private handlePointerUpOrCancel = (e: PointerEvent): void => {
+    if (this.dragPointerId !== null && e.pointerId === this.dragPointerId) {
+      this.dragPointerId = null;
+    }
     if (this.reelPointerId !== null && e.pointerId === this.reelPointerId) {
       this.reelPointerId = null;
       this.reelHeld = false;
@@ -327,6 +387,13 @@ export class HUD {
       }
     }
   };
+
+  private updateDragFromPointer(trackEl: HTMLElement, clientX: number): void {
+    const rect = trackEl.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const val = 0.1 + frac * 0.85;
+    this.callbacks.onSetDrag(val);
+  }
 
   private updateStickFromPointer(stickEl: HTMLElement, clientX: number, clientY: number): void {
     const rect = stickEl.getBoundingClientRect();
@@ -449,7 +516,7 @@ export class HUD {
     const diagBtn = this.root.querySelector<HTMLButtonElement>('#btn-render-diag');
     if (diagBtn && this.lastState) {
       const diag = this.lastState.renderDiagTag ? ` · ${this.lastState.renderDiagTag}` : '';
-      const diagText = `r7${diag}`;
+      const diagText = `r8${diag}`;
       if (diagBtn.textContent !== diagText) diagBtn.textContent = diagText;
     }
   }
@@ -673,6 +740,8 @@ export class HUD {
 
   private rebuildDom(s: HUDState): void {
     this.clearIntroTimers();
+    this.lastCenterMode = '';
+    this.lastDebriefId = '';
     if (s.phase !== 'title') {
       this.introActive = false;
     }
@@ -733,7 +802,7 @@ export class HUD {
               <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
             </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · <button type="button" id="btn-render-diag" class="title-diag-btn hud-interactive">r7${s.renderDiagTag ? ` · ${escapeHtml(s.renderDiagTag)}` : ''}</button></div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · <button type="button" id="btn-render-diag" class="title-diag-btn hud-interactive">r8${s.renderDiagTag ? ` · ${escapeHtml(s.renderDiagTag)}` : ''}</button></div>
           </div>
         </div>
       `;
@@ -884,6 +953,7 @@ export class HUD {
       </div>
 
       <div id="skipper-tip-slot" class="skipper-tip-slot"></div>
+      <div id="after-action-slot" class="after-action-slot"></div>
       <div id="callout-stage" class="callout-stage" aria-live="polite"></div>
       <div id="hud-toast-slot"></div>
 
@@ -1027,24 +1097,65 @@ export class HUD {
       if (toastSlot.innerHTML !== desiredToast) toastSlot.innerHTML = desiredToast;
     }
 
-    // Minimal Bottom-Center Contextual Ribbon
+    // After-action debrief card (shown cleanly ONLY when ready after a snapped line)
+    const debriefSlot = this.root.querySelector('#after-action-slot');
+    if (debriefSlot) {
+      const showDebrief =
+        s.phase === 'ready' && s.afterActionDebrief && s.afterActionDebrief.outcome === 'snapped'
+          ? s.afterActionDebrief
+          : null;
+      const nextDebriefId = showDebrief?.id ?? '';
+      if (nextDebriefId !== this.lastDebriefId) {
+        this.lastDebriefId = nextDebriefId;
+        debriefSlot.innerHTML = showDebrief ? this.renderAfterActionCard(showDebrief) : '';
+      }
+    }
+
+    // Minimal Bottom-Center Contextual Ribbon (persistent DOM during 'fighting' so drag slider keeps pointer capture!)
     const centerSlot = this.root.querySelector('#hud-center-slot');
     if (!centerSlot) return;
 
-    let centerHtml = '';
-    if (s.phase === 'charging') {
-      centerHtml = `
-        <div class="maritime-panel fight-ribbon">
-          <div class="bar-label-row">
-            <span>Cast Power</span>
-            <span style="color:var(--brass-bright)">${Math.round(10 + s.castPower * 28)}m · ${Math.round(s.castPower * 100)}%</span>
+    if (s.phase === 'fighting') {
+      if (this.lastCenterMode !== 'fighting') {
+        this.lastCenterMode = 'fighting';
+        centerSlot.innerHTML = `
+          <div id="fight-panel" class="maritime-panel fight-ribbon star-drag-panel hud-interactive">
+            <div class="bar-label-row">
+              <span id="fight-head-left"></span>
+              <span id="fight-head-badge"></span>
+            </div>
+            <div class="bar-track" style="margin-bottom:4px;">
+              <div id="fight-stamina-fill" class="bar-fill stamina" style="width:100%"></div>
+            </div>
+            <div class="tension-strain-row">
+              <div class="mini-meter">
+                <span class="mini-meter-label">Tension</span>
+                <div class="bar-track"><div id="fight-tension-fill" class="bar-fill tension" style="width:40%"></div></div>
+              </div>
+              <div class="mini-meter">
+                <span class="mini-meter-label">Strain</span>
+                <div class="bar-track"><div id="fight-strain-fill" class="bar-fill strain" style="width:0%"></div></div>
+              </div>
+            </div>
+            <div class="drag-control-wrap">
+              <button type="button" id="btn-drag-loosen" class="drag-step-btn" title="Loosen Drag (A / Q / ←)" aria-label="Loosen Drag">−</button>
+              <div class="drag-slider-col">
+                <div class="drag-label-row">
+                  <span class="drag-title">STAR DRAG <strong id="drag-pct-val">50%</strong></span>
+                  <span id="drag-status-pill" class="drag-status-pill">SWEET</span>
+                </div>
+                <div id="drag-slider-track" class="drag-slider-track" role="slider" aria-label="Star Drag" aria-valuemin="10" aria-valuemax="95" aria-valuenow="50">
+                  <div id="drag-sweet-zone" class="drag-sweet-zone"></div>
+                  <div id="drag-fill" class="drag-fill"></div>
+                  <div id="drag-thumb" class="drag-thumb"></div>
+                </div>
+              </div>
+              <button type="button" id="btn-drag-tighten" class="drag-step-btn" title="Tighten Drag (D / E / →)" aria-label="Tighten Drag">+</button>
+            </div>
           </div>
-          <div class="bar-track"><div class="bar-fill power" style="width:${Math.round(s.castPower * 100)}%"></div></div>
-        </div>
-      `;
-    } else if (s.phase === 'strike') {
-      centerHtml = `<div class="strike-pill">STRIKE · ${s.strikeSpeciesName ?? 'FISH ON'}!</div>`;
-    } else if (s.phase === 'fighting') {
+        `;
+      }
+
       const phaseTag = s.fishBreaching
         ? 'AIRBORNE'
         : s.fishFightPhase === 'station-hold'
@@ -1069,34 +1180,111 @@ export class HUD {
             ? 'PUMPING!'
             : s.rodAngleQuality === 'bow'
               ? 'BOWED TO JUMP!'
-              : s.lineWarning === 'critical'
-                ? 'HIGH TENSION!'
-                : s.lineWarning === 'slack'
-                  ? 'KEEP TAUT'
-                  : phaseTag;
+              : s.dragPrompt === 'loosen'
+                ? 'LOOSEN DRAG!'
+                : s.dragSlipping
+                  ? 'DRAG SLIPPING'
+                  : s.lineWarning === 'slack'
+                    ? 'KEEP TAUT'
+                    : phaseTag;
       const badgeColor =
-        s.rodAngleQuality !== 'neutral'
-          ? '#ecc46e'
-          : s.lineWarning === 'critical' || s.lineWarning === 'high'
-            ? '#ef4444'
-            : s.fishBreaching
-              ? '#7ce8ff'
+        s.dragPrompt === 'loosen' || s.lineWarning === 'critical'
+          ? '#ff6b6b'
+          : s.dragSlipping
+            ? '#7ce8ff'
+            : s.rodAngleQuality !== 'neutral'
+              ? '#ecc46e'
               : '#57c7bb';
+
+      const panel = centerSlot.querySelector('#fight-panel');
+      if (panel) {
+        panel.classList.toggle('drag-urgent-loosen', s.dragPrompt === 'loosen');
+        panel.classList.toggle('drag-hint-tighten', s.dragPrompt === 'tighten');
+      }
+      const headLeft = centerSlot.querySelector('#fight-head-left');
+      if (headLeft) {
+        const next = `${s.hookedSpeciesName ?? 'Fish'} · ${s.fishDistanceFt} ft · ${phaseTag}`;
+        if (headLeft.textContent !== next) headLeft.textContent = next;
+      }
+      const headBadge = centerSlot.querySelector<HTMLElement>('#fight-head-badge');
+      if (headBadge) {
+        if (headBadge.textContent !== badge) headBadge.textContent = badge;
+        headBadge.style.color = badgeColor;
+      }
+      const stamFill = centerSlot.querySelector<HTMLElement>('#fight-stamina-fill');
+      if (stamFill) stamFill.style.width = `${Math.round(s.fishStamina * 100)}%`;
+
+      const tensFill = centerSlot.querySelector<HTMLElement>('#fight-tension-fill');
+      if (tensFill) {
+        tensFill.style.width = `${Math.round(s.tension * 100)}%`;
+        tensFill.style.background =
+          s.tension > 0.84
+            ? 'linear-gradient(90deg,#f59e0b,#ef4444)'
+            : s.tension > 0.68
+              ? 'linear-gradient(90deg,#ecc46e,#f59e0b)'
+              : 'linear-gradient(90deg,#2fa095,#57c7bb)';
+      }
+
+      const strainFill = centerSlot.querySelector<HTMLElement>('#fight-strain-fill');
+      if (strainFill) {
+        strainFill.style.width = `${Math.round(s.lineStrain * 100)}%`;
+      }
+
+      const toPct = (v: number): number => Math.max(0, Math.min(100, ((v - 0.1) / 0.85) * 100));
+      const sweetLeft = toPct(s.idealDragMin);
+      const sweetWidth = Math.max(6, toPct(s.idealDragMax) - sweetLeft);
+      const dragPct = toPct(s.dragSetting);
+
+      const sweetEl = centerSlot.querySelector<HTMLElement>('#drag-sweet-zone');
+      if (sweetEl) {
+        sweetEl.style.left = `${sweetLeft.toFixed(1)}%`;
+        sweetEl.style.width = `${sweetWidth.toFixed(1)}%`;
+      }
+      const dragFill = centerSlot.querySelector<HTMLElement>('#drag-fill');
+      if (dragFill) dragFill.style.width = `${dragPct.toFixed(1)}%`;
+      const dragThumb = centerSlot.querySelector<HTMLElement>('#drag-thumb');
+      if (dragThumb) dragThumb.style.left = `${dragPct.toFixed(1)}%`;
+      const track = centerSlot.querySelector<HTMLElement>('#drag-slider-track');
+      if (track) track.setAttribute('aria-valuenow', String(Math.round(s.dragSetting * 100)));
+
+      const pctVal = centerSlot.querySelector('#drag-pct-val');
+      if (pctVal) {
+        const next = `${Math.round(s.dragSetting * 100)}%`;
+        if (pctVal.textContent !== next) pctVal.textContent = next;
+      }
+
+      const statusPill = centerSlot.querySelector<HTMLElement>('#drag-status-pill');
+      if (statusPill) {
+        const nextPill =
+          s.dragPrompt === 'loosen'
+            ? '◀ LOOSEN'
+            : s.dragPrompt === 'tighten'
+              ? 'TIGHTEN ▶'
+              : s.dragSlipping
+                ? 'SLIPPING ✓'
+                : 'SWEET ✓';
+        if (statusPill.textContent !== nextPill) statusPill.textContent = nextPill;
+        statusPill.className = `drag-status-pill ${
+          s.dragPrompt === 'loosen' ? 'loosen' : s.dragPrompt === 'tighten' ? 'tighten' : 'ok'
+        }`;
+      }
+      return;
+    }
+
+    this.lastCenterMode = s.phase;
+    let centerHtml = '';
+    if (s.phase === 'charging') {
       centerHtml = `
         <div class="maritime-panel fight-ribbon">
           <div class="bar-label-row">
-            <span>${s.hookedSpeciesName ?? 'Fish'} · ${s.fishDistanceFt} ft</span>
-            <span style="color:${badgeColor}">${badge}</span>
+            <span>Cast Power</span>
+            <span style="color:var(--brass-bright)">${Math.round(10 + s.castPower * 28)}m · ${Math.round(s.castPower * 100)}%</span>
           </div>
-          <div class="bar-track" style="margin-bottom:5px;">
-            <div class="bar-fill stamina" style="width:${Math.round(s.fishStamina * 100)}%"></div>
-          </div>
-          <div class="bar-label-row" style="margin-bottom:0;">
-            <span style="color:var(--parchment-muted)">${phaseTag}</span>
-            <span style="color:var(--brass-bright)">Drag ${Math.round(s.dragSetting * 100)}%</span>
-          </div>
+          <div class="bar-track"><div class="bar-fill power" style="width:${Math.round(s.castPower * 100)}%"></div></div>
         </div>
       `;
+    } else if (s.phase === 'strike') {
+      centerHtml = `<div class="strike-pill">STRIKE · ${s.strikeSpeciesName ?? 'FISH ON'}!</div>`;
     } else if (s.phase === 'retrieving') {
       centerHtml = `
         ${s.followingCount > 0 ? `<div class="follow-pill">● ${s.followingSpecies ?? 'Fish'} Tracking!</div>` : ''}
@@ -1144,6 +1332,28 @@ export class HUD {
           <div class="skipper-tip-title">${escapeHtml(tip.title)}</div>
           <div class="skipper-tip-body">${escapeHtml(tip.body)}</div>
           ${actionHtml ? `<div class="skipper-tip-actions">${actionHtml}</div>` : ''}
+        </div>
+      </aside>
+    `;
+  }
+
+  private renderAfterActionCard(d: AfterActionDebrief): string {
+    const src = SKIPPER_ART_SRC[d.art];
+    const tipsHtml = d.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join('');
+    const actionHtml = d.action
+      ? `<button type="button" class="skipper-later-btn" data-debrief-action="${d.action.kind}" ${d.action.value ? `data-debrief-value="${escapeHtml(d.action.value)}"` : ''}>${escapeHtml(d.action.label)}</button>`
+      : '';
+    return `
+      <aside class="maritime-panel after-action-card hud-interactive" role="dialog" aria-label="Skipper Josh After-Action Debrief">
+        <img src="${src}" alt="Skipper Josh" class="after-action-portrait" />
+        <div class="after-action-body">
+          <div class="after-action-eyebrow">SKIPPER JOSH · AFTER-ACTION DEBRIEF</div>
+          <div class="after-action-headline">${escapeHtml(d.headline)}</div>
+          <ul class="after-action-tips">${tipsHtml}</ul>
+          <div class="after-action-actions">
+            ${actionHtml}
+            <button type="button" id="btn-debrief-dismiss" class="skipper-action-btn">Cast Again</button>
+          </div>
         </div>
       </aside>
     `;
@@ -1320,10 +1530,10 @@ export class HUD {
             <div class="control-row"><span>Angle Rod / Counter-Pull / Lift</span><span class="kbd">Right Thumb Stick</span></div>
             <div class="control-row"><span>Twitch / Slash / Hop Lure</span><span class="kbd">Jig Btn / Right-Click / Space</span></div>
             <div class="control-row"><span>Ask Skipper Josh for a Tip</span><span class="kbd">Skipper Btn / G</span></div>
-            <div class="control-row"><span>Retrieve Speed / Drag</span><span class="kbd">− / + · Scroll · Q / E</span></div>
+            <div class="control-row"><span>Retrieve Speed / Star Drag</span><span class="kbd">Star-Drag Slider / − + / A D / Q E / Scroll</span></div>
             <div class="control-row"><span>Surface / Underwater Camera</span><span class="kbd">V</span></div>
             <div class="control-row"><span>Arcade / Realistic Fight Mode</span><span class="kbd">F</span></div>
-            <div class="control-row"><span>Quick-Select Lures</span><span class="kbd">1 – 5</span></div>
+            <div class="control-row"><span>Quick-Select Lures</span><span class="kbd">1 – 7</span></div>
             <div class="control-row"><span>Tackle / River Spots / Log</span><span class="kbd">T / M / L</span></div>
           </div>
         </div>
@@ -1333,6 +1543,17 @@ export class HUD {
 
   private renderTrophyModal(s: HUDState): string {
     const c = s.currentCatch!;
+    const d = s.afterActionDebrief;
+    const debriefHtml = d
+      ? `<div class="debrief-strip">
+           <img src="${SKIPPER_ART_SRC[d.art]}" alt="Skipper Josh" class="debrief-strip-img" />
+           <div class="debrief-strip-content">
+             <div class="debrief-strip-tag">SKIPPER’S DEBRIEF</div>
+             <ul class="debrief-strip-tips">${d.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>
+           </div>
+           ${d.action ? `<button type="button" class="skipper-action-btn debrief-strip-action" data-debrief-action="${d.action.kind}" ${d.action.value ? `data-debrief-value="${escapeHtml(d.action.value)}"` : ''}>${escapeHtml(d.action.label)}</button>` : ''}
+         </div>`
+      : '';
     return `
       <div class="trophy-showcase-dock">
         <div class="trophy-spin-hint">⇄ Drag Fish to Inspect 360°</div>
@@ -1349,6 +1570,7 @@ export class HUD {
               ${c.tripleCrown ? '<span class="trophy-badge">★ Triple Crown</span>' : ''}
             </div>
           </div>
+          ${debriefHtml}
           <div class="trophy-plaque-foot">
             <div class="trophy-stats">
               <div class="trophy-stat">

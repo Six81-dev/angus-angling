@@ -441,6 +441,64 @@ export class SoundEngine {
     osc.stop(t + 0.022);
   }
 
+  private lastDialClickAt = 0;
+
+  public playDragDialClick(dragSetting: number): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = performance.now();
+    if (now - this.lastDialClickAt < 32) return;
+    this.lastDialClickAt = now;
+
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    const freq = 680 + Math.max(0, Math.min(1, dragSetting)) * 620;
+    osc.frequency.setValueAtTime(freq, t);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.65, t + 0.016);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.048, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.018);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.022);
+  }
+
+  public playLineSnap(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime;
+
+    // Sharp whip-crack transient
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(1600, t);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, t);
+    ng.gain.linearRampToValueAtTime(0.28, t + 0.004);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    src.connect(hp);
+    hp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(t);
+    src.stop(t + 0.16);
+
+    // Descending slack recoil thump
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(62, t + 0.22);
+    og.gain.setValueAtTime(0.16, t);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.26);
+  }
+
   public playCatchFanfare(isTripleCrown: boolean): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const t = this.ctx.currentTime;
