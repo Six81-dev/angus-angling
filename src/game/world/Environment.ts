@@ -756,7 +756,6 @@ export class Environment {
   // Shared reusable geometries for deterministic shoreline rebuilds
   private readonly reflection: PlanarReflection;
   private readonly canHalfFloatRT: boolean;
-  private readonly isMobile: boolean;
   private reflectionEnabled = true;
   private reflectionFrame = 0;
   /** Small or submerged shoreline detail that would only cost time in the reflection. */
@@ -839,13 +838,11 @@ export class Environment {
       initialWeather?: WeatherPreset;
       rtType?: THREE.TextureDataType;
       shadowMapSize?: number;
-      isMobile?: boolean;
     }
   ) {
     this.scene = scene;
     this.renderer = renderer;
-    this.isMobile = Boolean(opts?.isMobile);
-    this.reflectionEnabled = !this.isMobile;
+    this.reflectionEnabled = true;
     this.canHalfFloatRT = (opts?.rtType ?? THREE.HalfFloatType) === THREE.HalfFloatType;
     this.reflection = new PlanarReflection(opts?.rtType ?? THREE.HalfFloatType);
     this.pmrem = new THREE.PMREMGenerator(renderer);
@@ -1329,9 +1326,7 @@ ${WATER_OPTICS_GLSL}
   }
 
   private buildWaterSurface(): void {
-    const segX = this.isMobile ? 72 : 130;
-    const segZ = this.isMobile ? 64 : 120;
-    const geo = new THREE.PlaneGeometry(2, 2, segX, segZ);
+    const geo = new THREE.PlaneGeometry(2, 2, 130, 120);
     geo.rotateX(-Math.PI / 2);
     // Pack vertices around the boat so splashes and swell stay smooth up close
     const wp = geo.getAttribute('position') as THREE.BufferAttribute;
@@ -1684,9 +1679,7 @@ ${WATER_OPTICS_GLSL}
   }
 
   private buildRiverbed(): void {
-    const segX = this.isMobile ? 84 : 160;
-    const segZ = this.isMobile ? 70 : 130;
-    const geo = new THREE.PlaneGeometry(2, 2, segX, segZ);
+    const geo = new THREE.PlaneGeometry(2, 2, 160, 130);
     geo.rotateX(-Math.PI / 2);
     const bp = geo.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < bp.count; i++) {
@@ -3177,9 +3170,8 @@ ${WATER_OPTICS_GLSL}
     const rng = createSeededRng(spot.depthSeed + 11.7);
 
     const scene = spot.scene;
-    const density = this.isMobile ? 0.45 : 1.0;
-    const spruceMax = Math.max(24, Math.round(260 * scene.spruce * density));
-    const mapleMax = Math.max(18, Math.round(170 * scene.maple * density));
+    const spruceMax = Math.round(260 * scene.spruce);
+    const mapleMax = Math.round(170 * scene.maple);
     const spruceTrunks = new THREE.InstancedMesh(this.spruceTrunkGeo, this.spruceTrunkMat, spruceMax);
     const spruceCrowns = new THREE.InstancedMesh(this.spruceCrownGeo, this.spruceFoliageMat, spruceMax);
     const mapleTrunks = new THREE.InstancedMesh(this.mapleTrunkGeo, this.mapleTrunkMat, mapleMax);

@@ -29,6 +29,8 @@ const hud = new HUD(hudRoot, {
   onAskSkipper: () => engine.askSkipper(),
   onDismissSkipperTip: () => engine.dismissSkipperTip(),
   onSkipperAction: (action) => engine.executeSkipperAction(action),
+  onGetRenderDiag: () => engine.getRenderDiagnostics(),
+  onToggleDirectGl: () => engine.toggleDirectGlMode(),
 });
 
 try {

@@ -3,6 +3,7 @@ import {
   FightMode,
   HUDState,
   LureId,
+  RenderDiagnostics,
   SkipperAction,
   SkipperArt,
   SkipperTip,
@@ -33,6 +34,8 @@ export interface HUDCallbacks {
   onAskSkipper: () => void;
   onDismissSkipperTip: () => void;
   onSkipperAction: (action: SkipperAction) => void;
+  onGetRenderDiag: () => RenderDiagnostics;
+  onToggleDirectGl: () => boolean;
 }
 
 const SKIPPER_ART_SRC: Record<SkipperArt, string> = {
@@ -113,10 +116,18 @@ export class HUD {
     }
   }
 
+  private diagModalEl: HTMLElement | null = null;
+  private diagTestTimer: number | null = null;
+
   private handleDelegatedClick = (e: MouseEvent): void => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
+    if (target.closest('#btn-render-diag')) {
+      e.stopPropagation();
+      this.openRenderDiagModal();
+      return;
+    }
     if (target.closest('#btn-launch-boat')) {
       this.clearIntroTimers();
       this.introActive = false;
@@ -435,11 +446,11 @@ export class HUD {
       if (shortLabel && shortLabel.textContent !== nextShort) shortLabel.textContent = nextShort;
     }
 
-    const metaEl = this.root.querySelector<HTMLElement>('.title-meta');
-    if (metaEl && this.lastState) {
+    const diagBtn = this.root.querySelector<HTMLButtonElement>('#btn-render-diag');
+    if (diagBtn && this.lastState) {
       const diag = this.lastState.renderDiagTag ? ` · ${this.lastState.renderDiagTag}` : '';
-      const metaText = `Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r6${diag}`;
-      if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+      const diagText = `r7${diag}`;
+      if (diagBtn.textContent !== diagText) diagBtn.textContent = diagText;
     }
   }
 
@@ -722,7 +733,7 @@ export class HUD {
               <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
             </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · r6${s.renderDiagTag ? ` · ${s.renderDiagTag}` : ''}</div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · <button type="button" id="btn-render-diag" class="title-diag-btn hud-interactive">r7${s.renderDiagTag ? ` · ${escapeHtml(s.renderDiagTag)}` : ''}</button></div>
           </div>
         </div>
       `;
@@ -1433,6 +1444,117 @@ export class HUD {
     ctx.fillRect(2, 2, 13, 3.5);
   }
 
+  private openRenderDiagModal(): void {
+    if (!this.diagModalEl) {
+      const modal = document.createElement('div');
+      modal.id = 'render-diag-modal';
+      modal.className = 'render-diag-modal';
+      modal.innerHTML = `
+        <div class="render-diag-card" role="dialog" aria-modal="true" aria-label="Render Diagnostics">
+          <div class="render-diag-header">
+            <div class="render-diag-title">Render Diagnostics</div>
+            <button type="button" id="btn-diag-close" class="render-diag-btn" style="flex:0 0 auto;padding:4px 10px;">Close</button>
+          </div>
+          <pre id="render-diag-pre" class="render-diag-pre"></pre>
+          <div class="render-diag-actions">
+            <button type="button" id="btn-diag-direct-gl" class="render-diag-btn primary">Toggle Direct GL</button>
+            <button type="button" id="btn-diag-test-2d" class="render-diag-btn">Test 2D Canvas</button>
+            <button type="button" id="btn-diag-refresh" class="render-diag-btn">Refresh</button>
+          </div>
+        </div>
+      `;
+      modal.addEventListener('click', (ev) => {
+        const t = ev.target as HTMLElement | null;
+        if (!t) return;
+        if (t === modal || t.closest('#btn-diag-close')) {
+          this.closeRenderDiagModal();
+        } else if (t.closest('#btn-diag-refresh')) {
+          this.refreshRenderDiagModal();
+        } else if (t.closest('#btn-diag-direct-gl')) {
+          this.callbacks.onToggleDirectGl();
+          this.refreshRenderDiagModal();
+        } else if (t.closest('#btn-diag-test-2d')) {
+          this.runCanvas2dTest();
+        }
+      });
+      this.diagModalEl = modal;
+    }
+    if (!this.diagModalEl.isConnected) {
+      document.body.appendChild(this.diagModalEl);
+    }
+    this.refreshRenderDiagModal();
+  }
+
+  private closeRenderDiagModal(): void {
+    this.diagModalEl?.remove();
+  }
+
+  private refreshRenderDiagModal(): void {
+    if (!this.diagModalEl) return;
+    const pre = this.diagModalEl.querySelector<HTMLElement>('#render-diag-pre');
+    if (!pre) return;
+    const d = this.callbacks.onGetRenderDiag();
+    pre.textContent = [
+      `version:  ${d.version}  mode: ${d.mode}  diag: ${d.diagTag}`,
+      `gpu:      ${d.renderer}`,
+      `gl:       ${d.glVersion}`,
+      `frames:   ${d.frames}  fps: ${d.fps}  q: ${d.qualityLevel}  dpr: ${d.dpr}`,
+      `buffer:   ${d.drawingBuffer}  rect: ${d.canvasRect}`,
+      `attrs:    ${d.ctxAttrs}`,
+      `lost:     ${d.lost}  glErr: ${d.glErr}`,
+      `centerPx: [${d.centerPx}]`,
+      `topPx:    [${d.topPx}]`,
+    ].join('\n');
+  }
+
+  private runCanvas2dTest(): void {
+    const mount = document.getElementById('canvas-mount');
+    if (!mount) return;
+    const existing = document.getElementById('diag-2d-test-canvas');
+    if (existing) existing.remove();
+    if (this.diagTestTimer !== null) {
+      window.clearTimeout(this.diagTestTimer);
+      this.diagTestTimer = null;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.id = 'diag-2d-test-canvas';
+    canvas.style.position = 'fixed';
+    canvas.style.inset = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.zIndex = '2';
+    canvas.style.pointerEvents = 'none';
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#148f8b');
+      grad.addColorStop(0.5, '#0e4f58');
+      grad.addColorStop(1, '#c8943a');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#081217';
+      ctx.fillRect(w * 0.1, h * 0.42, w * 0.8, 64);
+      ctx.strokeStyle = '#ecc46e';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(w * 0.1, h * 0.42, w * 0.8, 64);
+      ctx.fillStyle = '#f5ebd4';
+      ctx.font = 'bold 26px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('2D CANVAS OK', w * 0.5, h * 0.42 + 32);
+    }
+    mount.appendChild(canvas);
+    this.diagTestTimer = window.setTimeout(() => {
+      canvas.remove();
+      this.diagTestTimer = null;
+    }, 3000);
+  }
+
   public dispose(): void {
     this.root.removeEventListener('click', this.handleDelegatedClick);
     this.root.removeEventListener('pointerdown', this.handlePointerDown);
@@ -1440,6 +1562,13 @@ export class HUD {
     this.root.removeEventListener('pointerup', this.handlePointerUpOrCancel);
     this.root.removeEventListener('pointercancel', this.handlePointerUpOrCancel);
     window.removeEventListener('keydown', this.handleHotkey);
+    if (this.diagTestTimer !== null) {
+      window.clearTimeout(this.diagTestTimer);
+      this.diagTestTimer = null;
+    }
+    document.getElementById('diag-2d-test-canvas')?.remove();
+    this.diagModalEl?.remove();
+    this.diagModalEl = null;
     this.tacklePreview?.dispose();
     this.tacklePreview = null;
   }

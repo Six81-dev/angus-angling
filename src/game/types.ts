@@ -261,6 +261,25 @@ export interface HUDState {
   renderDiagTag?: string;
 }
 
+export interface RenderDiagnostics {
+  version: string;
+  renderer: string;
+  glVersion: string;
+  frames: number;
+  fps: number;
+  mode: string;
+  qualityLevel: number;
+  dpr: number;
+  drawingBuffer: string;
+  canvasRect: string;
+  ctxAttrs: string;
+  lost: boolean;
+  glErr: number;
+  centerPx: string;
+  topPx: string;
+  diagTag: string;
+}
+
 export type FightMode = 'arcade' | 'realistic';
 
 export type FishFightPhase =

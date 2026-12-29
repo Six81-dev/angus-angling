@@ -14,6 +14,7 @@ import {
   HUDState,
   LureId,
   PersistenceState,
+  RenderDiagnostics,
   SkipperAction,
   SkipperArt,
   SpeciesId,
@@ -121,6 +122,7 @@ export class GameEngine {
   private checkedComposerHealth = false;
   private renderFrameCount = 0;
   private blackFrameChecked = false;
+  private postSplashChecked = false;
   private renderDiagTag = '';
   private contextLost = false;
   private qualityLevel = 0;
@@ -249,19 +251,21 @@ export class GameEngine {
       navigator.maxTouchPoints > 0 ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     this.qualityLevel = isMobile ? 1 : 0;
-    const cap = [2, 1.25, 1.05, 0.85][this.qualityLevel];
-    const scale = [1, 0.95, 0.85, 0.72][this.qualityLevel];
+    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
+    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
     const initDpr = Math.min(window.devicePixelRatio || 1, cap) * scale;
     const initW = Math.max(1, container.clientWidth || window.innerWidth);
     const initH = Math.max(1, container.clientHeight || window.innerHeight);
 
     // Renderer configured for realistic PBR, crisp shadows, and filmic tone mapping
+    // Disable default-backbuffer MSAA on mobile to work around Android Chrome ANGLE-Vulkan MSAA swapchain invisibility
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !isMobile,
+      alpha: false,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(initDpr);
-    this.renderer.setSize(initW, initH);
+    this.renderer.setSize(initW, initH, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -277,17 +281,16 @@ export class GameEngine {
     this.cameraCtrl = new CameraController(initW / initH);
 
     // Subtle AAA post-processing bloom for sun glitter on river, metallic Lowe clearcoat, and spinner flash
-    // Skip instantiating UnrealBloomPass on mobile to eliminate 11 HalfFloat FBOs & 13 fullscreen passes/frame
     const composerRT = new THREE.WebGLRenderTarget(initW, initH, { type: rtType });
     this.composer = new EffectComposer(this.renderer, composerRT);
     this.composer.setPixelRatio(initDpr);
     this.composer.addPass(new RenderPass(this.scene, this.cameraCtrl.camera));
-    if (!isMobile && caps.canHalfFloatRT) {
+    if (caps.canHalfFloatRT) {
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.3, 0.55, 0.92);
       this.composer.addPass(this.bloomPass);
     }
     this.composer.addPass(new OutputPass());
-    this.gradePass.setShaftsEnabled(!isMobile);
+    this.gradePass.setShaftsEnabled(true);
     this.composer.addPass(this.gradePass);
     // Only apply MSAA to the scene buffer when the GPU supports it cleanly
     if (caps.composerSamples > 0) {
@@ -298,8 +301,7 @@ export class GameEngine {
       initialSpot: this.spotId,
       initialWeather: this.weather,
       rtType,
-      shadowMapSize: isMobile ? 512 : 2048,
-      isMobile,
+      shadowMapSize: isMobile ? 1024 : 2048,
     });
     this.env.reflectionQuality = [
       { every: 1, scale: 0.5 },
@@ -1015,6 +1017,7 @@ export class GameEngine {
     this.contextLost = false;
     this.checkedComposerHealth = false;
     this.blackFrameChecked = false;
+    this.postSplashChecked = false;
     this.renderFrameCount = 0;
     this.renderDiagTag = 'restored';
     this.handleResize();
@@ -1046,6 +1049,126 @@ export class GameEngine {
       }
     }
     return true;
+  }
+
+  private runBlackFrameFallback(cam: THREE.PerspectiveCamera): void {
+    if (!this.isBackbufferBlack()) return;
+    if (this.useComposer && (this.bloomPass?.enabled || this.gradePass.enabled)) {
+      if (this.bloomPass) this.bloomPass.enabled = false;
+      this.gradePass.enabled = false;
+      this.composer.render();
+      if (!this.isBackbufferBlack()) {
+        this.renderDiagTag = 'lite-post';
+      }
+    }
+    if (!this.renderDiagTag && this.useComposer && this.isBackbufferBlack()) {
+      this.useComposer = false;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, cam);
+      if (!this.isBackbufferBlack()) {
+        this.renderDiagTag = 'direct-gl';
+      }
+    }
+    if (!this.renderDiagTag && this.isBackbufferBlack()) {
+      this.env.disableReflection();
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, cam);
+      this.renderDiagTag = 'safe-gl';
+    }
+    console.warn(`[Angus Angling] Black frame detected; switched to fallback mode: ${this.renderDiagTag}`);
+    this.emitHud();
+  }
+
+  public getRenderDiagnostics(): RenderDiagnostics {
+    const gl = this.renderer.getContext();
+    const lost = this.contextLost || gl.isContextLost();
+    let rendererStr = 'unknown';
+    let glVersion = 'unknown';
+    let glErr = 0;
+    let centerPx = 'n/a';
+    let topPx = 'n/a';
+    let ctxAttrsStr = 'n/a';
+
+    if (!lost) {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      rendererStr = String(
+        dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+      );
+      glVersion = String(gl.getParameter(gl.VERSION));
+      const attrs = gl.getContextAttributes();
+      if (attrs) {
+        ctxAttrsStr = `aa:${attrs.antialias} alpha:${attrs.alpha} pwr:${attrs.powerPreference}`;
+      }
+      // Force one synchronous render so readPixels sees live pixels even with preserveDrawingBuffer: false
+      try {
+        if (this.useComposer) {
+          this.composer.render();
+        } else {
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, this.cameraCtrl.camera);
+        }
+        const w = gl.drawingBufferWidth;
+        const h = gl.drawingBufferHeight;
+        if (w >= 2 && h >= 2) {
+          const px = new Uint8Array(4);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.readPixels(Math.floor(w * 0.5), Math.floor(h * 0.5), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          centerPx = `${px[0]},${px[1]},${px[2]},${px[3]}`;
+          gl.readPixels(Math.floor(w * 0.5), Math.floor(h * 0.85), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          topPx = `${px[0]},${px[1]},${px[2]},${px[3]}`;
+        }
+        glErr = gl.getError();
+      } catch (err) {
+        centerPx = `err:${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const mode = this.useComposer
+      ? this.bloomPass?.enabled || this.gradePass.enabled
+        ? 'composer'
+        : 'lite-post'
+      : 'direct-gl';
+
+    return {
+      version: 'r7',
+      renderer: rendererStr,
+      glVersion,
+      frames: this.renderFrameCount,
+      fps: this.frameMsAvg > 0 ? Math.round(1000 / this.frameMsAvg) : 0,
+      mode,
+      qualityLevel: this.qualityLevel,
+      dpr: Number(this.renderer.getPixelRatio().toFixed(2)),
+      drawingBuffer: `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`,
+      canvasRect: `${Math.round(rect.width)}x${Math.round(rect.height)}`,
+      ctxAttrs: ctxAttrsStr,
+      lost,
+      glErr,
+      centerPx,
+      topPx,
+      diagTag: this.renderDiagTag || 'none',
+    };
+  }
+
+  public toggleDirectGlMode(): boolean {
+    this.useComposer = !this.useComposer;
+    this.renderDiagTag = this.useComposer ? '' : 'direct-gl';
+    this.handleResize();
+    if (!this.contextLost && !this.renderer.getContext().isContextLost()) {
+      try {
+        if (this.useComposer) {
+          this.composer.render();
+        } else {
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, this.cameraCtrl.camera);
+        }
+      } catch (err) {
+        console.warn('[Angus Angling] Toggle direct GL render failed:', err);
+      }
+    }
+    this.emitHud();
+    return !this.useComposer;
   }
 
   private handlePointerMove = (e: PointerEvent): void => {
@@ -1173,8 +1296,8 @@ export class GameEngine {
     this.qualityLevel = level;
     this.slowFor = 0;
     this.frameMsAvg = 16;
-    const cap = [2, 1.25, 1.05, 0.85][this.qualityLevel];
-    const scale = [1, 0.95, 0.85, 0.72][this.qualityLevel];
+    const cap = [2, 1.5, 1.2, 1][this.qualityLevel];
+    const scale = [1, 0.92, 0.82, 0.72][this.qualityLevel];
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * scale);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.env.reflectionQuality = [
@@ -1193,7 +1316,7 @@ export class GameEngine {
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.renderer.setSize(w, h);
+    this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
     this.bloomPass?.resolution.set(w, h);
     this.cameraCtrl.resize(w / h);
@@ -1820,32 +1943,11 @@ export class GameEngine {
     this.renderFrameCount++;
     if (!this.blackFrameChecked && this.renderFrameCount >= 3) {
       this.blackFrameChecked = true;
-      if (this.isBackbufferBlack()) {
-        if (this.useComposer && (this.bloomPass?.enabled || this.gradePass.enabled)) {
-          if (this.bloomPass) this.bloomPass.enabled = false;
-          this.gradePass.enabled = false;
-          this.composer.render();
-          if (!this.isBackbufferBlack()) {
-            this.renderDiagTag = 'lite-post';
-          }
-        }
-        if (!this.renderDiagTag && this.useComposer && this.isBackbufferBlack()) {
-          this.useComposer = false;
-          this.renderer.setRenderTarget(null);
-          this.renderer.render(this.scene, cam);
-          if (!this.isBackbufferBlack()) {
-            this.renderDiagTag = 'direct-gl';
-          }
-        }
-        if (!this.renderDiagTag && this.isBackbufferBlack()) {
-          this.env.disableReflection();
-          this.renderer.shadowMap.enabled = false;
-          this.renderer.setRenderTarget(null);
-          this.renderer.render(this.scene, cam);
-          this.renderDiagTag = 'safe-gl';
-        }
-        console.warn(`[Angus Angling] Black frame detected on startup; switched to fallback mode: ${this.renderDiagTag}`);
-        this.emitHud();
+      this.runBlackFrameFallback(cam);
+    } else if (!this.postSplashChecked && this.renderFrameCount >= 120) {
+      this.postSplashChecked = true;
+      if (!this.renderDiagTag) {
+        this.runBlackFrameFallback(cam);
       }
     }
 
