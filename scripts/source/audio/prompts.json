@@ -1,0 +1,210 @@
+{
+ "splash_small_1": {
+  "prompt": "Small fish flipping at the water surface, quick light splash, short, close",
+  "id": "nU6ZDcT8cAZz0cthUZqp"
+ },
+ "splash_small_2": {
+  "prompt": "Small fish flipping at the water surface, quick light splash, short, close",
+  "id": "wE7XsYoJKYea2zmAlPw1"
+ },
+ "plop_heavy_1": {
+  "prompt": "Heavy fishing lure landing in a calm river, single deep round plop with a small splash",
+  "id": "DQZRfPahIWbDUNVvIaKq"
+ },
+ "plop_heavy_2": {
+  "prompt": "Heavy fishing lure landing in a calm river, single deep round plop with a small splash",
+  "id": "BSW0wGLBEKhZdxTMd58P"
+ },
+ "thrash_1": {
+  "prompt": "Hooked fish thrashing violently on the water surface, rapid tail slaps and churning spray, close",
+  "id": "ihMy0wv6hVb2e36dtVjI"
+ },
+ "thrash_2": {
+  "prompt": "Hooked fish thrashing violently on the water surface, rapid tail slaps and churning spray, close",
+  "id": "jR1AC08gMRICnI8AQiAh"
+ },
+ "headshake_1": {
+  "prompt": "Three quick dull underwater thumps, heavy fish shaking its head, muffled low thuds",
+  "id": "BPsawaxY9aFNv2ccqfFM"
+ },
+ "headshake_2": {
+  "prompt": "Three quick dull underwater thumps, heavy fish shaking its head, muffled low thuds",
+  "id": "KHi1hZ9GjfhBt4VSqcia"
+ },
+ "rock_knock_1": {
+  "prompt": "Hard fishing lure knocking once on a submerged rock, short muffled stony clack",
+  "id": "ubaXcHRYmktLacNXshuA"
+ },
+ "rock_knock_2": {
+  "prompt": "Hard fishing lure knocking once on a submerged rock, short muffled stony clack",
+  "id": "Xeb9mxRtXnlutIUE9XPK"
+ },
+ "lure_dart_1": {
+  "prompt": "Quick underwater dart, short crisp water swish with a tiny rattle click",
+  "id": "TA3Bj81RSXBdNBzg02wR"
+ },
+ "lure_dart_2": {
+  "prompt": "Quick underwater dart, short crisp water swish with a tiny rattle click",
+  "id": "aTdn5RQuFfXddvgXzA0x"
+ },
+ "sinker_tick_1": {
+  "prompt": "Small brass sinker tapping gravel on a riverbed, two light muffled clicks with a tiny scrape",
+  "id": "nDs9NXuE7WkUVvKVKIne"
+ },
+ "sinker_tick_2": {
+  "prompt": "Small brass sinker tapping gravel on a riverbed, two light muffled clicks with a tiny scrape",
+  "id": "USO58jwgtgvxLwihl8mX"
+ },
+ "loon_1": {
+  "prompt": "Common loon wail call, long haunting rising note, distant across a lake with natural echo",
+  "id": "ybjX4Bge1hUu1vdem316"
+ },
+ "loon_2": {
+  "prompt": "Common loon wail call, long haunting rising note, distant across a lake with natural echo",
+  "id": "LOno2yGjKJF6S3YJtX0t"
+ },
+ "osprey_1": {
+  "prompt": "Osprey calling overhead, series of short high chirping whistles, distant, open air",
+  "id": "kGCm4sZVcCl5NFsJmhli"
+ },
+ "osprey_2": {
+  "prompt": "Osprey calling overhead, series of short high chirping whistles, distant, open air",
+  "id": "NwSNks7d1IZWHon0OrUV"
+ },
+ "cast_1": {
+  "prompt": "Fishing rod cast, crisp whip through air followed by light line whirring off a spinning reel, close, dry",
+  "id": "mMWfXpvikcBTrylr0sTJ"
+ },
+ "cast_2": {
+  "prompt": "Fishing rod cast, crisp whip through air followed by light line whirring off a spinning reel, close, dry",
+  "id": "Zx3bDDyxfYqdqvgIqFms"
+ },
+ "strike_under_1": {
+  "prompt": "Sudden underwater strike, sharp jaw snap with deep punchy thump and burst of bubbles, muffled",
+  "id": "W0L8MZ4KJqOQ85cT1DJs"
+ },
+ "strike_under_2": {
+  "prompt": "Sudden underwater strike, sharp jaw snap with deep punchy thump and burst of bubbles, muffled",
+  "id": "azX9orM86qoozR0GspDG"
+ },
+ "splash_huge_1": {
+  "prompt": "Enormous heavy fish crashing flat onto river water, deep booming body slam splash, wide spray raining down",
+  "id": "jI6fzaN5uawcXTyE7SBq"
+ },
+ "splash_huge_2": {
+  "prompt": "Enormous heavy fish crashing flat onto river water, deep booming body slam splash, wide spray raining down",
+  "id": "nd7Jgz7Shy98sdvKEc6d"
+ },
+ "amb_river": {
+  "prompt": "Calm wide river lapping gently against an aluminium boat hull, soft small ripples, quiet open outdoors, no birds, steady",
+  "id": "1Jz7eZEIVuguS5YaNBZ6"
+ },
+ "amb_dam": {
+  "prompt": "Hydroelectric dam spillway roaring at medium distance, deep continuous rushing white water, low rumble, steady, outdoors",
+  "id": "LK13AagjsTwobgnPNv7g"
+ },
+ "amb_shallows": {
+  "prompt": "Shallow clear stream trickling over gravel and small stones, bright gentle babble, steady, quiet countryside",
+  "id": "k5bYf8WeLWPxOgD0YLLr"
+ },
+ "amb_crickets": {
+  "prompt": "Autumn field crickets chirping softly across a meadow, sparse, distant, steady, calm evening",
+  "id": "KiQobx0HfRy29Dl5PGLI"
+ },
+ "amb_town": {
+  "prompt": "Very distant small town hum heard across a wide river, faint soft traffic wash, no horns, no voices, steady",
+  "id": "s5Iqswoo762w7dEjk6MK"
+ },
+ "amb_wind": {
+  "prompt": "Light autumn wind moving through dry leaves on tall trees, soft rustle, steady, no birds",
+  "id": "H7xYdbwlXGX8IwJqTDiw"
+ },
+ "amb_under": {
+  "prompt": "Underwater river ambience, deep muffled current rumble, occasional faint tiny bubbles, hydrophone, steady",
+  "id": "qDvAadwSneaiaiK841l2"
+ },
+ "plop_light": {
+  "prompt": "Tiny fishing lure dropping into still water, single delicate plip, dry, distant",
+  "id": "msFcxgs9hA5l4sN9IJJw"
+ },
+ "surface_roll": {
+  "prompt": "Large fish rolling slowly at the river surface, smooth heavy swirl and gurgling water",
+  "id": "j4pKvjS7dPDJy6QnSA9e"
+ },
+ "run_under": {
+  "prompt": "Underwater rush of a powerful fish surging past, low muffled whoosh with trailing bubbles",
+  "id": "AqhtsuWFsMhJyr6Diw80"
+ },
+ "hookset": {
+  "prompt": "Fishing rod swept back hard, fast air swish ending in a tight twang of braided line pulling taut",
+  "id": "uodAeNdK26cnyvlfKHvD"
+ },
+ "line_snap": {
+  "prompt": "Tight fishing line snapping, sharp dry crack with a short whipping recoil",
+  "id": "YjAsJlVYu8YSJa31LapG"
+ },
+ "land_fish": {
+  "prompt": "Wet fish lifted out of the river into a boat, water pouring off, then two wet flops on carpeted aluminium deck",
+  "id": "PjLcGtARz0jNSkee4YTF"
+ },
+ "release": {
+  "prompt": "Fish gently lowered into water then kicking away with one strong tail swish, soft splash",
+  "id": "8OB52wW44CwfXyzozSGu"
+ },
+ "submerge": {
+  "prompt": "Plunging below the water surface, quick gulp into muffled depth, burst of rising bubbles",
+  "id": "5H6aUxMbsqyBHo2N0Ymc"
+ },
+ "splash_big_2": {
+  "prompt": "Large river fish leaping and crashing back into calm water, heavy single splash with falling droplets, close, outdoors",
+  "id": "Opyt2QhywIhDipZy39qj"
+ },
+ "lure_rattle": {
+  "prompt": "Small brass beads rattling rapidly inside a hollow plastic fishing lure, steady wobble, dry, close",
+  "id": "U5YcW0Q0Oq8OzRleUHsh"
+ },
+ "lure_blade": {
+  "prompt": "Metal spinner blade spinning underwater, fast fluttering low thump and faint metallic hum, steady",
+  "id": "t2JlD1464xotZnHM49xe"
+ },
+ "lure_tail": {
+  "prompt": "Soft rubber paddle tail beating underwater, rhythmic gentle low swishes, steady, muffled",
+  "id": "TTT3JCoQyjjHteKIqozt"
+ },
+ "chickadee": {
+  "prompt": "Black-capped chickadee calling chick-a-dee-dee-dee from a nearby tree, natural, outdoors",
+  "id": "nBpP6xcJN6EcixWyc20o"
+ },
+ "crow": {
+  "prompt": "Crow cawing three times in the distance over farmland, natural outdoor echo",
+  "id": "RR5TTUzsbHlQo0TvrrHZ"
+ },
+ "cow": {
+  "prompt": "Single cow mooing far away across a field, soft, distant, outdoors",
+  "id": "WIwXhzXkFo0LaPGh6TWT"
+ },
+ "church_bell": {
+  "prompt": "Single stone cathedral tower bell tolling once, deep bronze ring with long decay, distant across water",
+  "id": "euvgytwH7VXPBXPBXVmG"
+ },
+ "buoy_bell": {
+  "prompt": "River buoy bell clanging gently twice, irregular, distant, soft metallic",
+  "id": "ENitzHWztahSWDjS2N7H"
+ },
+ "geese": {
+  "prompt": "Small flock of Canada geese honking as they fly past high overhead, distant, passing",
+  "id": "gdP4fw3Sdquj4lGbIRZb"
+ },
+ "ui_tackle": {
+  "prompt": "Plastic tackle box latch click with a light rattle of lures, short, close, dry",
+  "id": "DxqSrowGej5ado2TpXg2"
+ },
+ "sting_catch": {
+  "prompt": "Short warm victory flourish, bright acoustic guitar and fiddle, East Coast folk feel, three rising chords, clean ending",
+  "id": "xJOEEt9lsD5V8ZvAx3Gu"
+ },
+ "sting_trophy": {
+  "prompt": "Triumphant folk celebration flourish, lively fiddle, acoustic guitar, bodhran drum hits, big joyful final chord",
+  "id": "qoKK5c4RtVvHBa82cNzk"
+ }
+}

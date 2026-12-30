@@ -3862,3 +3862,19 @@ body {
 
 
 
+
+/* Volume sliders in the Controls & Sound drawer */
+.volume-row input[type='range'] {
+  flex: 0 1 200px;
+  min-width: 120px;
+  height: 32px;
+  accent-color: var(--brass-bright);
+  touch-action: pan-x;
+}
+
+@media (max-width: 560px) {
+  .volume-row input[type='range'] {
+    flex: none;
+    width: 100%;
+  }
+}

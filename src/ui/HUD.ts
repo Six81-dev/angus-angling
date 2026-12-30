@@ -25,6 +25,7 @@ export interface HUDCallbacks {
   onSelectLure: (id: LureId) => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
+  onSetVolume: (channel: 'effects' | 'ambience', value: number) => void;
   onSetFightMode: (mode: FightMode) => void;
   onToggleFightMode: () => void;
   onResolveCatch: (keep: boolean) => void;
@@ -110,6 +111,7 @@ export class HUD {
     this.callbacks = callbacks;
 
     this.root.addEventListener('click', this.handleDelegatedClick);
+    this.root.addEventListener('input', this.handleVolumeInput);
     this.root.addEventListener('pointerdown', this.handlePointerDown);
     this.root.addEventListener('pointermove', this.handlePointerMove);
     this.root.addEventListener('pointerup', this.handlePointerUpOrCancel);
@@ -125,6 +127,12 @@ export class HUD {
 
   private diagModalEl: HTMLElement | null = null;
   private diagTestTimer: number | null = null;
+
+  private handleVolumeInput = (e: Event): void => {
+    const el = e.target as HTMLInputElement;
+    const channel = el.dataset?.volume;
+    if (channel === 'effects' || channel === 'ambience') this.callbacks.onSetVolume(channel, Number(el.value) / 100);
+  };
 
   private handleDelegatedClick = (e: MouseEvent): void => {
     const target = e.target as HTMLElement | null;
@@ -802,7 +810,7 @@ export class HUD {
               <div class="fight-mode-desc">${s.fightMode === 'realistic' ? 'Authentic species tactics — real jumping, bottom holds & surges' : 'High-flying action — every fish leaps & tail-walks'}</div>
             </div>
             <button id="btn-launch-boat" class="btn-launch hud-interactive">Launch Boat</button>
-            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · <button type="button" id="btn-render-diag" class="title-diag-btn hud-interactive">r8${s.renderDiagTag ? ` · ${escapeHtml(s.renderDiagTag)}` : ''}</button></div>
+            <div class="title-meta">Triple Crown · Muskie · Striped Bass · Shortnose Sturgeon · <button type="button" id="btn-render-diag" class="title-diag-btn hud-interactive">r9${s.renderDiagTag ? ` · ${escapeHtml(s.renderDiagTag)}` : ''}</button></div>
           </div>
         </div>
       `;
@@ -948,7 +956,7 @@ export class HUD {
         <span class="util-sep"></span>
         <button id="btn-tackle" class="util-btn" title="Open Tackle Box (T)">Tackle</button>
         <span class="util-sep"></span>
-        <button id="btn-mute" class="util-btn" title="Toggle Audio">${s.muted ? 'Mute' : 'SFX'}</button>
+        <button id="btn-mute" class="util-btn" title="${s.muted ? 'Turn Sound On' : 'Turn Sound Off'}" aria-pressed="${s.muted}">${s.muted ? 'Muted' : 'Sound'}</button>
         <button id="btn-help" class="util-btn" title="Controls (H)">?</button>
       </div>
 
@@ -1522,10 +1530,12 @@ export class HUD {
       <div class="drawer-backdrop hud-interactive" id="drawer-backdrop">
         <div class="drawer-modal" style="width:min(520px,100%);">
           <div class="drawer-header">
-            <div class="drawer-title">Boat & Tackle Controls</div>
+            <div class="drawer-title">Controls & Sound</div>
             <button class="drawer-close" id="btn-close-drawer">Close<span class="key-hint"> · Esc</span></button>
           </div>
           <div class="drawer-body controls-list">
+            <label class="control-row volume-row"><span>Effects Volume</span><input type="range" min="0" max="100" value="${Math.round(s.effectsVolume * 100)}" data-volume="effects" /></label>
+            <label class="control-row volume-row"><span>River & Wildlife Volume</span><input type="range" min="0" max="100" value="${Math.round(s.ambienceVolume * 100)}" data-volume="ambience" /></label>
             <div class="control-row"><span>Cast / Set Hook / Reel</span><span class="kbd">Left Reel Btn / Click / W</span></div>
             <div class="control-row"><span>Angle Rod / Counter-Pull / Lift</span><span class="kbd">Right Thumb Stick</span></div>
             <div class="control-row"><span>Twitch / Slash / Hop Lure</span><span class="kbd">Jig Btn / Right-Click / Space</span></div>
@@ -1779,6 +1789,7 @@ export class HUD {
 
   public dispose(): void {
     this.root.removeEventListener('click', this.handleDelegatedClick);
+    this.root.removeEventListener('input', this.handleVolumeInput);
     this.root.removeEventListener('pointerdown', this.handlePointerDown);
     this.root.removeEventListener('pointermove', this.handlePointerMove);
     this.root.removeEventListener('pointerup', this.handlePointerUpOrCancel);
