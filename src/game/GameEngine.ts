@@ -489,6 +489,7 @@ export class GameEngine {
 
   // Public UI actions
   public launchBoat(): void {
+    this.sound.setScene(this.spotId, this.weather);
     this.sound.unlock();
     this.phase = 'ready';
     this.cameraMode = 'boat';
@@ -541,6 +542,7 @@ export class GameEngine {
     this.afterActionDebrief = null;
     this.cancelActiveCast();
     this.env.applySpot(spotId);
+    this.sound.setScene(spotId, this.weather);
     this.fishSystem.populateSpot(SPOTS[spotId]);
     this.persistSave();
     this.skipper.onSpotChanged(spotId, this.weather);
@@ -551,6 +553,7 @@ export class GameEngine {
   public setWeather(weather: WeatherPreset): void {
     this.weather = weather;
     this.env.applyWeather(weather);
+    this.sound.setScene(this.spotId, weather);
     this.gradePass.setLook(weather);
     this.persistSave();
     if (this.phase !== 'title') {
@@ -603,6 +606,7 @@ export class GameEngine {
     this.lureId = lureId;
     this.lureRenderer.setLure(lureId);
     this.persistSave();
+    this.sound.playTackle();
     this.showToast(`Rigged ${LURES[lureId].name}`);
     this.emitHud();
   }
@@ -611,6 +615,20 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.setMuted(!this.sound.isMuted());
     this.emitHud();
+  }
+
+  public setVolume(channel: 'effects' | 'ambience', value: number): void {
+    this.sound.unlock();
+    this.sound.setVolume(channel, value);
+  }
+
+  /** -1 left to 1 right, from where a point sits in the camera's view. */
+  private panFor(x: number, z: number): number {
+    const cam = this.cameraCtrl.camera;
+    const e = cam.matrixWorld.elements;
+    const dx = x - cam.position.x;
+    const dz = z - cam.position.z;
+    return (dx * e[0] + dz * e[2]) / Math.max(3, Math.hypot(dx, dz));
   }
 
   public setFightMode(mode: FightMode): void {
@@ -678,6 +696,7 @@ export class GameEngine {
       this.persistSave();
     }
     if (this.hookedFish) {
+      if (!keep) this.sound.playRelease(this.hookedFish.weightLb);
       this.fishSystem.respawnFish(this.hookedFish);
       this.hookedFish = null;
     }
@@ -844,7 +863,7 @@ export class GameEngine {
     if (this.phase === 'retrieving') {
       this.twitchImpulse = 1.0;
       this.recentTwitchEnergy = 1.0;
-      this.sound.playTwitch();
+      this.sound.playTwitch(this.lureId);
       const spec = LURES[this.lureId];
       if (spec.actionStyle === 'hop') {
         this.lurePos.y = Math.min(-0.8, this.lurePos.y + 0.45);
@@ -935,7 +954,7 @@ export class GameEngine {
     this.triggerSlowMo(0.18, 0.09, 0.28);
     this.env.spawnBubbles(this.hookedFish.position, 22, 0.65);
     this.boat.impulseSway(0.45, -0.8);
-    this.sound.playTwitch();
+    this.sound.playHookset();
     this.skipper.onFishHooked();
     this.pushCallout('FISH ON!', 'hooked', SPECIES[this.hookedFish.speciesId].name, undefined, 2.2);
     this.emitHud();
@@ -1015,7 +1034,7 @@ export class GameEngine {
       tripleCrownCaught: this.tripleCrownCaught,
       ctx: this.buildAdvisorContext(),
     });
-    this.sound.playCatchFanfare(spec.tripleCrown || unlockedTriple);
+    this.sound.playLanded(isPB || spec.tripleCrown || unlockedTriple);
     this.emitHud();
   }
 
@@ -1500,7 +1519,7 @@ export class GameEngine {
       if (this.lurePos.y <= 0.0) {
         this.lurePos.y = -0.35;
         this.env.triggerSplash(this.lurePos.x, this.lurePos.z, 0.26 + LURES[this.lureId].lengthIn * 0.035 + this.castPower * 0.16);
-        this.sound.playSplash(0.65 + this.castPower * 0.5);
+        this.sound.playLureSplash(this.lureId, this.castPower, this.panFor(this.lurePos.x, this.lurePos.z));
         this.phase = 'retrieving';
         this.underwaterDelayTimer = 0.36;
       }
@@ -1565,8 +1584,6 @@ export class GameEngine {
         if (spec.family === 'bottom-rig') {
           this.lurePos.y += 0.4 * this.retrieveSpeed * dt;
         }
-        this.sound.playReelClick(this.retrieveSpeed);
-        this.sound.playLureTick(this.lureId, this.retrieveSpeed);
       } else {
         // Sink / float / suspend naturally + gentle Saint John River current drift
         this.lurePos.y += spec.buoyancy * dt;
@@ -1757,11 +1774,6 @@ export class GameEngine {
         this.dragPrompt = 'ok';
       }
 
-      if (this.dragSlipping || this.tension >= 0.82) {
-        this.sound.playDragScream(
-          this.dragSlipping ? 0.62 + Math.min(0.35, fishSurge * 0.22) : this.tension
-        );
-      }
       if (this.lineStrain > 0.35 && this.realClockSec - this.lastDragCalloutAt >= 4.0) {
         this.lastDragCalloutAt = this.realClockSec;
         this.pushCallout('LOOSEN DRAG!', 'strike', 'SLIDE DRAG LEFT TO SLIP!', undefined, 1.7);
@@ -1797,10 +1809,6 @@ export class GameEngine {
         fish.stamina = Math.max(0, fish.stamina - (8.5 + this.tension * 14) * staminaBonus * dt);
       } else if (this.tension >= 0.88) {
         fish.stamina = Math.max(0, fish.stamina - 18 * staminaBonus * dt);
-      }
-
-      if (isReeling) {
-        this.sound.playReelClick(0.9);
       }
 
       // Update warning indicator
@@ -1883,13 +1891,11 @@ export class GameEngine {
         onBreach: () => {
           if (this.phase !== 'fighting') return;
           this.triggerSlowMo(0.38, 0.65, 0.18);
-          this.sound.playBreachSplash();
           this.pushCallout('AIRBORNE BREACH!', 'breach', 'BOW ROD DOWN!', undefined, 2.2);
         },
         onTailWalk: () => {
           if (this.phase !== 'fighting') return;
           this.triggerSlowMo(0.45, 0.45, 0.14);
-          this.sound.playBreachSplash();
           this.pushCallout('TAIL-WALKING!', 'breach', 'KEEP BOWED!', undefined, 2.0);
         },
         onFightPhaseChange: (fish, nextPhase) => {
@@ -1903,6 +1909,7 @@ export class GameEngine {
               this.pushCallout('JAW CLAMPED!', 'run', 'HOLD TIGHT — HEAVY WEIGHT!', undefined, 2.0);
             }
           } else if (nextPhase === 'surface-roll') {
+            this.sound.playSurfaceRoll(this.panFor(fish.position.x, fish.position.z));
             this.pushCallout('SURFACE ROLL!', 'breach', 'KEEP STEADY TENSION', undefined, 2.1);
           } else if (nextPhase === 'boatside-surge') {
             this.pushCallout('BOATSIDE SURGE!', 'run', 'EASE UP — SECOND WIND!', undefined, 2.1);
@@ -1924,12 +1931,14 @@ export class GameEngine {
         onSplash: (x, z, amp) => {
           this.env.triggerSplash(x, z, amp);
           if (this.phase === 'fighting') {
+            this.sound.playFishSplash(this.hookedFish?.weightLb ?? 4, amp, this.panFor(x, z));
             this.cameraCtrl.addTrauma(0.16);
           }
         },
         onSurfaceChurn: (x, z, intensity) => {
           if (this.phase !== 'fighting') return;
           this.env.triggerSurfaceChurn(x, z, intensity);
+          this.sound.playThrash(intensity, this.panFor(x, z));
         },
       },
     });
@@ -1937,6 +1946,17 @@ export class GameEngine {
     this.followingSpecies = aiStats.followingSpecies;
     this.curiousCount = aiStats.curiousCount;
     this.currentFightPhase = aiStats.hookedFightPhase;
+
+    this.sound.update({
+      phase: this.phase,
+      lureId: this.lureId,
+      isReeling,
+      retrieveSpeed: this.retrieveSpeed,
+      tension: this.tension,
+      lineStrain: this.lineStrain,
+      dragSlipping: this.dragSlipping,
+      fightPhase: this.currentFightPhase,
+    });
 
     // Living 360° trophy showcase turntable with glistening drips
     if (this.phase === 'landed' && this.hookedFish) {
@@ -2205,6 +2225,8 @@ export class GameEngine {
       weather: this.weather,
       lureId: this.lureId,
       muted: this.sound.isMuted(),
+      effectsVolume: this.sound.getSettings().effects,
+      ambienceVolume: this.sound.getSettings().ambience,
       aimDistanceFt: Math.round(aimDistM * mToFt),
       aimDepthFt: Math.round(aimDepthM * mToFt),
       castPower: this.castPower,

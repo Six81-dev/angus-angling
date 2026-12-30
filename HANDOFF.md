@@ -1,6 +1,6 @@
 # Angus Angling: handoff
 
-Last updated: 2026-12-25, after the lure detail round. Before it: PR #1 (visual overhaul) and PR #2 (lure scale and locations).
+Last updated: 2026-12-30, after the sound upgrade (branch `sound-upgrade`). Before it: mobile rendering fixes, Arcade/Realistic fights, star drag and debrief tips (r7, r8), and PRs #1 to #3 (visuals, lure scale, locations, lure detail).
 
 Live site: https://six81-dev.github.io/angus-angling/ (GitHub Actions deploys every push to `main`)
 
@@ -21,11 +21,14 @@ npm run build    # type check + production build
 | Locations | Done: each has its own banks, landmarks, water and riverbed |
 | Water, sky, underwater light | Done |
 | Trees, banks, distant hills | Done |
+| Sound | Done: recorded clips, live reel and drag, ambience per location and weather, volume sliders. **Mix not yet judged by ear** |
+| Fights | Arcade and Realistic modes, star drag, debrief tips. Research behind it is in `RESEARCH_FIGHT_BEHAVIOR.md` |
 | Post-processing and quality scaling | Done, **not yet checked on real hardware** |
 | Bridge, town, lighthouse, cathedral | First pass done: weathered steel and gussets, brick and clapboard buildings, lighthouse siding and windows, cathedral window surrounds |
 
 ## Check first
 
+- [ ] Listen to the sound mix on phone speakers and on headphones. It was checked by recording the game's output and reading levels and spectrograms, not by ear.
 - [ ] Frame rate on a real PC and a real phone. All testing so far used software rendering, where a full-quality frame took about 4-5x as long as before the overhaul. A graphics card will behave differently.
 - [ ] Automatic quality scaling on a slow device (see Performance).
 - [ ] Bite rates by hand. In a small simulation (6 casts per lure at two locations) every lure got bites; bucktail and inline spinner were slowest, about 1 cast in 3.
@@ -45,6 +48,9 @@ npm run build    # type check + production build
 | `src/game/data/biteSize.ts` | Which fish can take which lure |
 | `src/game/world/Landmarks.ts` | Town buildings, farm, dam, park |
 | `src/game/world/SurfaceDetail.ts` | Steel, clapboard, concrete and shingle textures |
+| `src/game/audio/SoundEngine.ts` | All playback: volumes, surface muffling, reel, drag, lure and fight sounds |
+| `src/game/audio/SoundBank.ts` | List of clips, and loading |
+| `src/game/audio/ambience.ts` | What you hear at each location and in each weather |
 | `src/game/world/LoweBoat.ts` | The boat |
 | `src/game/world/LureRenderer.ts` | Lures, fishing line and line wake |
 | `src/game/world/Environment.ts` | Water, riverbed, banks, bridge, landmarks, weather, splashes |
@@ -74,6 +80,15 @@ To change one, edit its `scene` in `spots.ts`. `Environment.applySpot()` applies
 - `createHairClump()` makes hair and feather tufts. Use it with single-sided materials that have `vertexColors: true`.
 - The worm is one skinned mesh with ten bones (`buildWorm()`). Its relaxed curl is `WORM_REST`, and the wriggle is added on top.
 - New lures reuse an existing lure's behaviour through `family`.
+
+## Sound
+
+- Clips were made with ElevenLabs (about 370 credits). Raw files and their prompts are in `scripts/source/audio/`. After changing one, run `python3 scripts/prepare_audio.py` (needs ffmpeg and numpy), which trims, levels and pads them into `public/audio/`.
+- The reel, drag and line strain are synthesized in code so they follow the player. Most other sounds have a synthesized stand-in that plays if a clip hasn't loaded.
+- Each sound plays on a bus (`air`, `water`, `gear`, `ui`, `ambience`, `depths`). `applySurface()` sets how each one changes when the camera goes under.
+- To add a clip: put the raw file in `scripts/source/audio/`, run the script, add it to `CLIPS`. Loops also need the exact length the script prints.
+- Only the current location's ambience loads, to save memory on phones.
+- Volume and mute are saved under `angus-angling-sound`, separate from the catch log.
 
 ## Things that will bite you
 

@@ -19,6 +19,7 @@ const hud = new HUD(hudRoot, {
   onSelectLure: (id) => engine.setLure(id),
   onToggleCamera: () => engine.toggleCameraView(),
   onToggleMute: () => engine.toggleMute(),
+  onSetVolume: (channel, value) => engine.setVolume(channel, value),
   onSetFightMode: (mode) => engine.setFightMode(mode),
   onToggleFightMode: () => engine.toggleFightMode(),
   onResolveCatch: (keep) => engine.resolveCatch(keep),

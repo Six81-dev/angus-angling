@@ -210,6 +210,8 @@ export interface HUDState {
   weather: WeatherPreset;
   lureId: LureId;
   muted: boolean;
+  effectsVolume: number;
+  ambienceVolume: number;
   aimDistanceFt: number;
   aimDepthFt: number;
   castPower: number; // 0..1
